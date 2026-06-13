@@ -67,6 +67,7 @@ MAX_EMAILS=10
 
 OPENAI_API_KEY=
 OPENAI_MODEL=gpt-5.4-nano
+MAX_BODY_CHARS=5000
 NOTIFY_REJECTIONS=true
 ```
 
@@ -102,7 +103,13 @@ IMAP_SEARCH=UNSEEN
 python gmail_imap_watcher.py check-once --dry-run
 ```
 
-Det visar vad den skulle skicka till Telegram, men skickar inget.
+Om du tidigare testade med en gammal version och vill lata boten kolla samma mail igen:
+
+```powershell
+python gmail_imap_watcher.py reset-state
+```
+
+Det visar vad den skulle skicka till Telegram, men skickar inget och sparar ingen historik.
 
 ## 8. Kör på riktigt
 
@@ -119,7 +126,34 @@ python gmail_imap_watcher.py classify-text "Tack för din ansökan, vi återkomm
 python gmail_imap_watcher.py classify-text "Vi vill gärna boka en intervju med dig nästa vecka."
 ```
 
-## 10. Installera extra Python-bibliotek
+## 10. Aktivera riktig AI-klassificering
+
+For 200+ jobb ar lokal regelklassning okej som backup, men du vill helst ha en riktig liten AI-hjarna.
+
+1. Skapa en OpenAI API-nyckel.
+2. Installera paketen:
+
+```powershell
+python -m pip install -r requirements.txt
+```
+
+3. Oppna `.env`:
+
+```powershell
+notepad .env
+```
+
+4. Fyll i:
+
+```env
+OPENAI_API_KEY=din_openai_api_key
+OPENAI_MODEL=gpt-5.4-nano
+MAX_BODY_CHARS=5000
+```
+
+Nar `OPENAI_API_KEY` finns skickas amne, avsandare och mailtext till OpenAI for klassificering.
+
+## 11. Installera extra Python-bibliotek
 
 För IMAP-vägen behövs inga extra bibliotek om du kör utan OpenAI API.
 
@@ -129,7 +163,7 @@ Om du vill använda OpenAI API eller den gamla Google Cloud-vägen:
 python -m pip install -r requirements.txt
 ```
 
-## 11. Alternativ: Gmail API via Google Cloud
+## 12. Alternativ: Gmail API via Google Cloud
 
 Det här är den gamla OAuth-vägen. Hoppa över den om Google ber om prepayment.
 
@@ -149,4 +183,3 @@ python gmail_ai_watcher.py auth
 python gmail_ai_watcher.py preview
 python gmail_ai_watcher.py check-once --dry-run
 ```
-

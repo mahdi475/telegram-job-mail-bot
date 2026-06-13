@@ -226,12 +226,24 @@ def check_once_command(max_results: int, dry_run: bool) -> None:
                 else:
                     telegram_bot.send_message(telegram_text)
 
-            processed.add(email_message.message_id)
+            if not dry_run:
+                processed.add(email_message.message_id)
     finally:
         client.logout()
 
-    save_state(processed)
+    if not dry_run:
+        save_state(processed)
+    else:
+        print("Dry-run: ingen historik sparades.")
     print(f"Klart. Nya mail: {new_count}. Telegram-notiser: {notified_count}.")
+
+
+def reset_state_command() -> None:
+    if STATE_FILE.exists():
+        STATE_FILE.unlink()
+        print(f"Historiken nollstalldes: {STATE_FILE.name}")
+    else:
+        print("Ingen historikfil fanns att nollstalla.")
 
 
 def classify_text_command(text: str) -> None:
@@ -264,6 +276,8 @@ def main() -> None:
     check.add_argument("--max", type=int, default=env_int("MAX_EMAILS", 10))
     check.add_argument("--dry-run", action="store_true", help="Visa Telegram-text utan att skicka.")
 
+    subparsers.add_parser("reset-state", help="Nollstall lokal historik over behandlade mail.")
+
     demo = subparsers.add_parser("classify-text", help="Testa klassificering pa inklistrad text.")
     demo.add_argument("text")
 
@@ -275,10 +289,11 @@ def main() -> None:
         preview_command(max_results=args.max)
     elif args.command == "check-once":
         check_once_command(max_results=args.max, dry_run=args.dry_run)
+    elif args.command == "reset-state":
+        reset_state_command()
     elif args.command == "classify-text":
         classify_text_command(args.text)
 
 
 if __name__ == "__main__":
     main()
-

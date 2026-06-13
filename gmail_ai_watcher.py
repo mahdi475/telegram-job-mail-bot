@@ -303,10 +303,156 @@ def classify_with_rules(email: EmailMessage) -> dict[str, Any]:
     }
 
 
+def classify_with_rules_v2(email: EmailMessage) -> dict[str, Any]:
+    text = f"{email.sender}\n{email.subject}\n{email.snippet}\n{email.body}".lower()
+
+    def contains_any(patterns: list[str]) -> bool:
+        return any(pattern in text for pattern in patterns)
+
+    security_patterns = [
+        "security alert",
+        "2-step verification",
+        "two-step verification",
+        "app password",
+        "new sign-in",
+        "google account",
+        "password changed",
+        "no-reply@accounts.google.com",
+    ]
+    survey_patterns = [
+        "how was your",
+        "feedback",
+        "survey",
+        "recruiting experience",
+        "candidate experience",
+        "tell us about your experience",
+        "rate your experience",
+        "how did we do",
+    ]
+    rejection_patterns = [
+        "unfortunately",
+        "tyvarr",
+        "tyv",
+        "not moving forward",
+        "not proceed",
+        "gatt vidare med andra",
+        "other candidates",
+        "we have decided not to",
+    ]
+    important_patterns = [
+        "schedule an interview",
+        "book an interview",
+        "boka intervju",
+        "intervju med dig",
+        "invited to interview",
+        "invite you to interview",
+        "phone screen",
+        "screening call",
+        "choose a time",
+        "select a time",
+        "confirm your availability",
+        "availability for",
+        "calendly",
+        "next step",
+        "next stage",
+        "nasta steg",
+        "move forward with your application",
+        "we would like to move forward",
+        "we'd like to move forward",
+        "assessment",
+        "arbetsprov",
+        "coding test",
+        "technical test",
+        "work sample",
+        "case study",
+        "complete this task",
+        "deadline",
+        "komplettera",
+        "skicka in",
+        "offer",
+        "erbjudande",
+        "shortlisted",
+    ]
+    confirmation_patterns = [
+        "thank you for applying",
+        "thanks for applying",
+        "tack for din ansokan",
+        "received your application",
+        "tagit emot din ansokan",
+        "we will get back",
+        "vi aterkommer",
+    ]
+
+    if contains_any(security_patterns):
+        return {
+            "category": "security_alert",
+            "importance": "low",
+            "requires_action": False,
+            "summary": "Det har ser ut som ett kontosakerhetsmail, inte ett jobbmail.",
+            "suggested_action": "Ingen jobbrelaterad atgard behovs.",
+            "deadline": None,
+            "confidence": 0.9,
+        }
+
+    if contains_any(survey_patterns):
+        return {
+            "category": "survey_or_feedback",
+            "importance": "low",
+            "requires_action": False,
+            "summary": "Det har verkar vara feedback eller en enkat, inte nasta steg i en ansokan.",
+            "suggested_action": "Ingen akut atgard behovs.",
+            "deadline": None,
+            "confidence": 0.86,
+        }
+
+    if contains_any(rejection_patterns):
+        return {
+            "category": "rejection",
+            "importance": "medium",
+            "requires_action": False,
+            "summary": "Mailet verkar vara ett avslag eller att de gar vidare med andra kandidater.",
+            "suggested_action": "Ingen akut atgard, men uppdatera din jobblista.",
+            "deadline": None,
+            "confidence": 0.72,
+        }
+
+    if contains_any(important_patterns):
+        return {
+            "category": "next_step",
+            "importance": "high",
+            "requires_action": True,
+            "summary": "Mailet verkar handla om intervju, test, deadline eller nasta steg.",
+            "suggested_action": "Oppna mailet och svara sa snart du kan.",
+            "deadline": None,
+            "confidence": 0.76,
+        }
+
+    if contains_any(confirmation_patterns):
+        return {
+            "category": "confirmation",
+            "importance": "low",
+            "requires_action": False,
+            "summary": "Mailet verkar bara bekrafta att ansokan ar mottagen.",
+            "suggested_action": "Ingen atgard behovs.",
+            "deadline": None,
+            "confidence": 0.78,
+        }
+
+    return {
+        "category": "other",
+        "importance": "low",
+        "requires_action": False,
+        "summary": "Inget tydligt viktigt jobbmail hittades med lokal klassning.",
+        "suggested_action": "Kolla manuellt om du ar osaker.",
+        "deadline": None,
+        "confidence": 0.45,
+    }
+
+
 def classify_with_openai(email: EmailMessage) -> dict[str, Any]:
     api_key = os.environ.get("OPENAI_API_KEY", "").strip()
     if not api_key or api_key.startswith("valfritt_"):
-        return classify_with_rules(email)
+        return classify_with_rules_v2(email)
 
     try:
         from openai import OpenAI
@@ -330,6 +476,8 @@ def classify_with_openai(email: EmailMessage) -> dict[str, Any]:
                     "offer",
                     "rejection",
                     "confirmation",
+                    "survey_or_feedback",
+                    "security_alert",
                     "newsletter_or_spam",
                     "other",
                 ],
@@ -357,10 +505,16 @@ def classify_with_openai(email: EmailMessage) -> dict[str, Any]:
     response = client.responses.create(
         model=model,
         instructions=(
-            "Du klassificerar jobbansokningsmail pa svenska. "
-            "Skilj mellan enkla mottagningsbekraftelser och mail som kraver uppmarksamhet. "
-            "Satt high om mailet handlar om intervju, test, arbetsprov, erbjudande, deadline "
-            "eller att anvandaren maste svara. Satt low for rena tack-for-ansokan-mail."
+            "Du ar en mycket noggrann jobbmail-assistent for en person som soker manga jobb. "
+            "Avgor om mailet kraver uppmarksamhet fran anvandaren. "
+            "Satt high endast nar mailet tydligt handlar om intervju, bokning, screening, "
+            "arbetsprov, assessment, erbjudande, deadline, dokument som maste skickas, "
+            "eller att anvandaren behover svara. "
+            "Satt low for rena mottagningsbekraftelser, tack-for-din-ansokan, nyhetsbrev, "
+            "Google security alerts, och feedback/survey-mail som 'How was your recruiting experience?'. "
+            "Satt medium for avslag, om inte mailet uttryckligen kraver svar. "
+            "Var forsiktig: ett mail ar inte high bara for att det innehaller ord som "
+            "recruiting, experience, process eller application."
         ),
         input=(
             f"Fran: {email.sender}\n"
@@ -476,10 +630,22 @@ def check_once_command(max_results: int, dry_run: bool) -> None:
             else:
                 telegram_bot.send_message(text)
 
-        processed.add(message_id)
+        if not dry_run:
+            processed.add(message_id)
 
-    save_state(processed)
+    if not dry_run:
+        save_state(processed)
+    else:
+        print("Dry-run: ingen historik sparades.")
     print(f"Klart. Nya mail: {new_count}. Telegram-notiser: {notified_count}.")
+
+
+def reset_state_command() -> None:
+    if STATE_FILE.exists():
+        STATE_FILE.unlink()
+        print(f"Historiken nollstalldes: {STATE_FILE.name}")
+    else:
+        print("Ingen historikfil fanns att nollstalla.")
 
 
 def classify_text_command(text: str) -> None:
@@ -510,6 +676,8 @@ def main() -> None:
     check.add_argument("--max", type=int, default=env_int("MAX_EMAILS", 10))
     check.add_argument("--dry-run", action="store_true", help="Visa Telegram-text utan att skicka.")
 
+    subparsers.add_parser("reset-state", help="Nollstall lokal historik over behandlade mail.")
+
     demo = subparsers.add_parser("classify-text", help="Testa klassificering pa inklistrad text.")
     demo.add_argument("text")
 
@@ -521,10 +689,11 @@ def main() -> None:
         preview_command(max_results=args.max)
     elif args.command == "check-once":
         check_once_command(max_results=args.max, dry_run=args.dry_run)
+    elif args.command == "reset-state":
+        reset_state_command()
     elif args.command == "classify-text":
         classify_text_command(args.text)
 
 
 if __name__ == "__main__":
     main()
-
