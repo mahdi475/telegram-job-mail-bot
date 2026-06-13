@@ -285,7 +285,12 @@ def run() -> None:
         raise SystemExit("Saknar obligatoriska .env-varden: " + ", ".join(missing))
 
     log("Telegram-kontrollbot startad. Skriv /check i Telegram.")
-    telegram_bot.send_message("Jobbmail-boten ar startad. Skriv /check eller /status.")
+    try:
+        telegram_bot.send_message("Jobbmail-boten ar startad. Skriv /check eller /status.")
+    except SystemExit as error:
+        log(f"Kunde inte skicka startmeddelande: {error}")
+    except TimeoutError as error:
+        log(f"Timeout vid startmeddelande: {error}")
 
     offset = 0
     while True:
