@@ -44,13 +44,15 @@ def telegram_request(method: str, params: dict[str, str] | None = None) -> dict:
     request = urllib.request.Request(url, data=data, method="POST" if data else "GET")
 
     try:
-        with urllib.request.urlopen(request, timeout=20) as response:
+        with urllib.request.urlopen(request, timeout=45) as response:
             return json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as error:
         body = error.read().decode("utf-8", errors="replace")
         raise SystemExit(f"Telegram API-fel: {error.code}\n{body}") from error
     except urllib.error.URLError as error:
         raise SystemExit(f"Kunde inte nå Telegram API: {error}") from error
+    except TimeoutError as error:
+        raise SystemExit(f"Timeout mot Telegram API: {error}") from error
 
 
 def get_chat_id() -> None:
