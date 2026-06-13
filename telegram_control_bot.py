@@ -4,10 +4,15 @@ import os
 import time
 import unicodedata
 from datetime import datetime
+import json
+from pathlib import Path
 
 import gmail_imap_watcher
 import telegram_bot
-from gmail_ai_watcher import env_int
+from gmail_ai_watcher import BASE_DIR, env_bool, env_int
+
+
+SCHEDULE_STATE_FILE = BASE_DIR / "schedule_state.json"
 
 
 HELP_TEXT = """Jobbmail-bot kommandon:
@@ -16,6 +21,7 @@ HELP_TEXT = """Jobbmail-bot kommandon:
 /preview - visa hur manga olasta mail som hittas
 /reset - glom lokal historik over behandlade mail
 /status - visa om boten, Gmail och AI verkar redo
+/schedule - visa automatiska tider
 /help - visa denna hjalp
 
 Du kan ocksa skriva:
@@ -30,7 +36,6 @@ REQUIRED_ENV = [
     "TELEGRAM_CHAT_ID",
     "GMAIL_ACCOUNT",
     "GMAIL_APP_PASSWORD",
-    "GEMINI_API_KEY",
 ]
 
 
@@ -42,12 +47,48 @@ def env_value(name: str) -> str:
     return os.environ.get(name, "").strip()
 
 
+def schedule_times() -> list[str]:
+    raw = env_value("SCHEDULE_TIMES") or "08:00,18:00"
+    times = []
+    for part in raw.split(","):
+        value = part.strip()
+        if not value:
+            continue
+        try:
+            datetime.strptime(value, "%H:%M")
+        except ValueError:
+            log(f"Ogiltig SCHEDULE_TIMES-tid ignoreras: {value}")
+            continue
+        times.append(value)
+    return times
+
+
+def load_schedule_state() -> dict[str, str]:
+    if not SCHEDULE_STATE_FILE.exists():
+        return {}
+    try:
+        return json.loads(SCHEDULE_STATE_FILE.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return {}
+
+
+def save_schedule_state(state: dict[str, str]) -> None:
+    SCHEDULE_STATE_FILE.write_text(json.dumps(state, indent=2), encoding="utf-8")
+
+
 def missing_env() -> list[str]:
     missing = []
     for name in REQUIRED_ENV:
         value = env_value(name)
         if not value or value.startswith("klistra_in_") or value.startswith("valfritt_"):
             missing.append(name)
+    gemini_key = env_value("GEMINI_API_KEY")
+    openai_key = env_value("OPENAI_API_KEY")
+    if (
+        (not gemini_key or gemini_key.startswith("valfritt_"))
+        and (not openai_key or openai_key.startswith("valfritt_"))
+    ):
+        missing.append("GEMINI_API_KEY eller OPENAI_API_KEY")
     return missing
 
 
@@ -71,6 +112,8 @@ def command_from_text(text: str) -> str:
         return "help"
     if normalized in {"/status", "status"}:
         return "status"
+    if normalized in {"/schedule", "schedule", "schema", "tider"}:
+        return "schedule"
     if normalized in {"/check", "check", "las mail", "las mina mail", "kolla mail", "kolla mina mail"}:
         return "check"
     if "mail" in normalized and (normalized.startswith("l") or normalized.startswith("kolla")):
@@ -108,6 +151,10 @@ def handle_update(update: dict) -> None:
         send(chat_id, status_text())
         return
 
+    if command == "schedule":
+        send(chat_id, schedule_text())
+        return
+
     if command == "preview":
         max_results = env_int("MAX_EMAILS", 10)
         try:
@@ -131,27 +178,11 @@ def handle_update(update: dict) -> None:
     if command == "check":
         send(chat_id, "Jag laser dina senaste olasta mail nu...")
         try:
-            result = gmail_imap_watcher.check_once(
-                max_results=env_int("MAX_EMAILS", 10),
-                dry_run=False,
-            )
+            result = run_mail_check()
         except SystemExit as error:
             send(chat_id, f"Kunde inte lasa mailen:\n{error}")
             return
-
-        if result["new_count"] == 0:
-            send(chat_id, "Jag hittade inga nya olasta mail.")
-        elif result["notified_count"] == 0:
-            send(
-                chat_id,
-                f"Jag kollade {result['new_count']} nya mail. Inget verkade akut viktigt.",
-            )
-        else:
-            send(
-                chat_id,
-                f"Klart. Jag kollade {result['new_count']} nya mail och skickade "
-                f"{result['notified_count']} viktig(a) notis(er).",
-            )
+        send_check_summary(chat_id, result, prefix="Klart.")
         return
 
     send(chat_id, "Jag forstod inte. Skriv /help for kommandon.")
@@ -166,6 +197,7 @@ def status_text() -> str:
         f"Gmail: {env_value('GMAIL_ACCOUNT') or 'saknas'}",
         f"IMAP_SEARCH: {env_value('IMAP_SEARCH') or 'UNSEEN'}",
         f"MAX_EMAILS: {env_value('MAX_EMAILS') or '10'}",
+        f"Schema: {', '.join(schedule_times()) or 'av'}",
         f"AI: {ai_provider}",
         f"State-fil: {gmail_imap_watcher.STATE_FILE.name}",
     ]
@@ -176,6 +208,74 @@ def status_text() -> str:
         lines.append("")
         lines.append("Konfigurationen ser redo ut.")
     return "\n".join(lines)
+
+
+def schedule_text() -> str:
+    times = schedule_times()
+    if not times:
+        return "Inga automatiska tider ar aktiva. Satt SCHEDULE_TIMES i .env."
+    notify_empty = env_bool("SCHEDULE_NOTIFY_WHEN_EMPTY", True)
+    return (
+        "Automatisk mailkoll ar aktiv.\n\n"
+        f"Tider: {', '.join(times)}\n"
+        f"Meddela aven nar inget hittas: {str(notify_empty).lower()}\n"
+        "Servern maste vara igang for att tiderna ska koras."
+    )
+
+
+def run_mail_check() -> dict[str, int]:
+    return gmail_imap_watcher.check_once(
+        max_results=env_int("MAX_EMAILS", 10),
+        dry_run=False,
+    )
+
+
+def send_check_summary(chat_id: int | str, result: dict[str, int], prefix: str) -> None:
+    if result["new_count"] == 0:
+        send(int(chat_id), f"{prefix} Jag hittade inga nya olasta mail.")
+    elif result["notified_count"] == 0:
+        send(
+            int(chat_id),
+            f"{prefix} Jag kollade {result['new_count']} nya mail. Inget verkade akut viktigt.",
+        )
+    else:
+        send(
+            int(chat_id),
+            f"{prefix} Jag kollade {result['new_count']} nya mail och skickade "
+            f"{result['notified_count']} viktig(a) notis(er).",
+        )
+
+
+def run_scheduled_checks() -> None:
+    times = schedule_times()
+    if not times:
+        return
+
+    now = datetime.now()
+    today = now.date().isoformat()
+    current_time = now.strftime("%H:%M")
+    if current_time not in times:
+        return
+
+    state = load_schedule_state()
+    if state.get(current_time) == today:
+        return
+
+    state[current_time] = today
+    save_schedule_state(state)
+
+    chat_id = telegram_bot.require_env("TELEGRAM_CHAT_ID")
+    log(f"Kor schemalagd mailkoll {current_time}")
+    try:
+        result = run_mail_check()
+    except SystemExit as error:
+        telegram_bot.send_message(f"Automatisk mailkoll {current_time} misslyckades:\n{error}")
+        return
+
+    if result["new_count"] == 0 and not env_bool("SCHEDULE_NOTIFY_WHEN_EMPTY", True):
+        return
+
+    send_check_summary(chat_id, result, prefix=f"Automatisk koll {current_time}:")
 
 
 def run() -> None:
@@ -189,6 +289,8 @@ def run() -> None:
 
     offset = 0
     while True:
+        run_scheduled_checks()
+
         try:
             response = telegram_bot.telegram_request(
                 "getUpdates",

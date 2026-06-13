@@ -10,7 +10,7 @@ ExecStart=/usr/bin/python3 /opt/telegram-job-mail-bot/telegram_control_bot.py
 Restart=always
 RestartSec=10
 Environment=PYTHONUNBUFFERED=1
+Environment=TZ=Europe/Stockholm
 
 [Install]
 WantedBy=multi-user.target
-

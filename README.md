@@ -202,6 +202,7 @@ las mail
 kolla mail
 /preview
 /reset
+/schedule
 /help
 ```
 

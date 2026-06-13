@@ -3,5 +3,6 @@ credentials.json
 token_gmail.json
 processed_emails.json
 processed_imap_emails.json
+schedule_state.json
 __pycache__/
 *.pyc

@@ -10,7 +10,7 @@ The server runs:
 python3 telegram_control_bot.py
 ```
 
-as a `systemd` service. Then you can open Telegram anywhere and send:
+as a `systemd` service. It can check mail automatically at fixed times, and you can also open Telegram anywhere and send:
 
 ```text
 /check
@@ -57,6 +57,8 @@ IMAP_MAILBOX=INBOX
 IMAP_SEARCH=UNSEEN
 MAX_EMAILS=10
 MAX_BODY_CHARS=5000
+SCHEDULE_TIMES=08:00,18:00
+SCHEDULE_NOTIFY_WHEN_EMPTY=true
 GEMINI_API_KEY=...
 GEMINI_MODEL=gemini-2.5-flash-lite
 NOTIFY_REJECTIONS=true
@@ -74,6 +76,7 @@ Open Telegram and send:
 
 ```text
 /status
+/schedule
 /check
 ```
 
@@ -87,6 +90,8 @@ sudo systemctl daemon-reload
 sudo systemctl enable jobmail-bot
 sudo systemctl start jobmail-bot
 ```
+
+The service sets `TZ=Europe/Stockholm`, so `SCHEDULE_TIMES=08:00,18:00` uses Swedish time.
 
 ## 6. Check logs
 
@@ -102,4 +107,3 @@ cd /opt/telegram-job-mail-bot
 git pull
 sudo systemctl restart jobmail-bot
 ```
-
