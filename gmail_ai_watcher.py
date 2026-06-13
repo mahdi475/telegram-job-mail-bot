@@ -474,7 +474,7 @@ def classification_schema() -> dict[str, Any]:
             "requires_action": {"type": "boolean"},
             "summary": {"type": "string"},
             "suggested_action": {"type": "string"},
-            "deadline": {"type": ["string", "null"]},
+            "deadline": {"type": "string", "nullable": True},
             "confidence": {"type": "number", "minimum": 0, "maximum": 1},
         },
         "required": [
@@ -486,7 +486,6 @@ def classification_schema() -> dict[str, Any]:
             "deadline",
             "confidence",
         ],
-        "additionalProperties": False,
     }
 
 
