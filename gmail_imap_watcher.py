@@ -192,7 +192,7 @@ def preview_command(max_results: int) -> None:
         client.logout()
 
 
-def check_once_command(max_results: int, dry_run: bool) -> None:
+def check_once(max_results: int, dry_run: bool) -> dict[str, int]:
     client = connect()
     processed = load_state()
     new_count = 0
@@ -236,6 +236,11 @@ def check_once_command(max_results: int, dry_run: bool) -> None:
     else:
         print("Dry-run: ingen historik sparades.")
     print(f"Klart. Nya mail: {new_count}. Telegram-notiser: {notified_count}.")
+    return {"new_count": new_count, "notified_count": notified_count}
+
+
+def check_once_command(max_results: int, dry_run: bool) -> None:
+    check_once(max_results=max_results, dry_run=dry_run)
 
 
 def reset_state_command() -> None:

@@ -180,3 +180,29 @@ python gmail_ai_watcher.py auth
 python gmail_ai_watcher.py preview
 python gmail_ai_watcher.py check-once --dry-run
 ```
+
+## Telegram-kontrollbot
+
+Starta kontrollboten i ett PowerShell-fonster:
+
+```powershell
+python telegram_control_bot.py
+```
+
+Lat fonstret vara oppet. Skriv sedan i Telegram:
+
+```text
+/check
+```
+
+Du kan ocksa skriva:
+
+```text
+las mail
+kolla mail
+/preview
+/reset
+/help
+```
+
+`/check` laser nya olasta mail och skickar viktiga notiser.

@@ -84,8 +84,7 @@ def get_chat_id() -> None:
         print(f"chat_id: {chat_id}  namn: {name or 'okant'}")
 
 
-def send_message(text: str) -> None:
-    chat_id = require_env("TELEGRAM_CHAT_ID")
+def send_message_to(chat_id: str, text: str) -> None:
     result = telegram_request(
         "sendMessage",
         {
@@ -98,6 +97,10 @@ def send_message(text: str) -> None:
         print("Meddelandet skickades till Telegram.")
     else:
         print(json.dumps(result, indent=2, ensure_ascii=False))
+
+
+def send_message(text: str) -> None:
+    send_message_to(require_env("TELEGRAM_CHAT_ID"), text)
 
 
 def print_help() -> None:
@@ -127,4 +130,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-
