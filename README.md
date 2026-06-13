@@ -206,3 +206,7 @@ kolla mail
 ```
 
 `/check` laser nya olasta mail och skickar viktiga notiser.
+
+## Server
+
+For always-on serverdeploy, se `README_DEPLOY.md`.

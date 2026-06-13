@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import time
 import unicodedata
+from datetime import datetime
 
 import gmail_imap_watcher
 import telegram_bot
@@ -14,6 +15,7 @@ HELP_TEXT = """Jobbmail-bot kommandon:
 /check - las nya olasta mail och skicka viktiga notiser
 /preview - visa hur manga olasta mail som hittas
 /reset - glom lokal historik over behandlade mail
+/status - visa om boten, Gmail och AI verkar redo
 /help - visa denna hjalp
 
 Du kan ocksa skriva:
@@ -21,6 +23,32 @@ las mail
 las mina mail
 kolla mail
 """
+
+
+REQUIRED_ENV = [
+    "TELEGRAM_BOT_TOKEN",
+    "TELEGRAM_CHAT_ID",
+    "GMAIL_ACCOUNT",
+    "GMAIL_APP_PASSWORD",
+    "GEMINI_API_KEY",
+]
+
+
+def log(message: str) -> None:
+    print(f"{datetime.now().isoformat(timespec='seconds')} {message}", flush=True)
+
+
+def env_value(name: str) -> str:
+    return os.environ.get(name, "").strip()
+
+
+def missing_env() -> list[str]:
+    missing = []
+    for name in REQUIRED_ENV:
+        value = env_value(name)
+        if not value or value.startswith("klistra_in_") or value.startswith("valfritt_"):
+            missing.append(name)
+    return missing
 
 
 def allowed_chat(chat_id: int) -> bool:
@@ -41,6 +69,8 @@ def command_from_text(text: str) -> str:
     )
     if normalized in {"/start", "/help", "help", "hjalp", "hjälp"}:
         return "help"
+    if normalized in {"/status", "status"}:
+        return "status"
     if normalized in {"/check", "check", "las mail", "las mina mail", "kolla mail", "kolla mina mail"}:
         return "check"
     if "mail" in normalized and (normalized.startswith("l") or normalized.startswith("kolla")):
@@ -68,9 +98,14 @@ def handle_update(update: dict) -> None:
         return
 
     command = command_from_text(text)
+    log(f"Command from {chat_id}: {command}")
 
     if command == "help":
         send(chat_id, HELP_TEXT)
+        return
+
+    if command == "status":
+        send(chat_id, status_text())
         return
 
     if command == "preview":
@@ -122,9 +157,35 @@ def handle_update(update: dict) -> None:
     send(chat_id, "Jag forstod inte. Skriv /help for kommandon.")
 
 
+def status_text() -> str:
+    missing = missing_env()
+    ai_provider = "Gemini" if env_value("GEMINI_API_KEY") else "lokal regelklassning"
+    lines = [
+        "Status",
+        "",
+        f"Gmail: {env_value('GMAIL_ACCOUNT') or 'saknas'}",
+        f"IMAP_SEARCH: {env_value('IMAP_SEARCH') or 'UNSEEN'}",
+        f"MAX_EMAILS: {env_value('MAX_EMAILS') or '10'}",
+        f"AI: {ai_provider}",
+        f"State-fil: {gmail_imap_watcher.STATE_FILE.name}",
+    ]
+    if missing:
+        lines.append("")
+        lines.append("Saknas i .env: " + ", ".join(missing))
+    else:
+        lines.append("")
+        lines.append("Konfigurationen ser redo ut.")
+    return "\n".join(lines)
+
+
 def run() -> None:
     telegram_bot.load_env()
-    print("Telegram-kontrollbot startad. Skriv /check i Telegram.")
+    missing = missing_env()
+    if missing:
+        raise SystemExit("Saknar obligatoriska .env-varden: " + ", ".join(missing))
+
+    log("Telegram-kontrollbot startad. Skriv /check i Telegram.")
+    telegram_bot.send_message("Jobbmail-boten ar startad. Skriv /check eller /status.")
 
     offset = 0
     while True:
@@ -138,13 +199,16 @@ def run() -> None:
                 },
             )
         except SystemExit as error:
-            print(error)
+            log(str(error))
             time.sleep(5)
             continue
 
         for update in response.get("result", []):
             offset = max(offset, int(update.get("update_id", 0)) + 1)
-            handle_update(update)
+            try:
+                handle_update(update)
+            except Exception as error:
+                log(f"Fel vid hantering av update: {error}")
 
 
 if __name__ == "__main__":

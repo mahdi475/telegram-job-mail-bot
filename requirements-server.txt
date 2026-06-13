@@ -1,0 +1,3 @@
+# Gemini mode uses only Python standard library.
+# Install requirements.txt only if you use OpenAI or Google Cloud Gmail API.
+
