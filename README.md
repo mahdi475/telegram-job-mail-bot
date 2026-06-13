@@ -1,154 +1,152 @@
 # Telegram Jobbmail Bot
 
-Det här är första byggstenen: en Telegram-bot som kan skicka meddelanden till dig.
-Sen kan vi koppla den till mail och AI-klassificering.
+En lokal bot som kan läsa jobbmail, klassificera dem och skicka Telegram-notis när något verkar viktigt.
 
-## Viktigt först
+Rekommenderad väg just nu:
 
-Din bot-token syntes i en bild. Skapa därför en ny token i Telegram innan du fortsätter:
-
-1. Öppna `@BotFather`.
-2. Skriv `/revoke`.
-3. Välj din bot.
-4. BotFather ger dig en ny token.
-5. Använd bara den nya token i `.env`.
-
-## 1. Skapa din lokala `.env`
-
-Kopiera filen `.env.example` och döp kopian till `.env`.
-
-Fyll i:
-
-```env
-TELEGRAM_BOT_TOKEN=din_nya_token
-TELEGRAM_CHAT_ID=ditt_chat_id
+```text
+Gmail IMAP -> klassificering -> Telegram
 ```
 
-## 2. Hitta ditt chat_id
+Den vägen kräver inte Google Cloud och ska inte be dig betala Google.
 
-Skriv först `/start` eller `hej` till din bot i Telegram.
+## 1. Telegram är redan klart
 
-Kör sedan:
-
-```powershell
-python telegram_bot.py get-chat-id
-```
-
-Du får då se ett eller flera chat-id:n. Kopiera rätt id till `.env`.
-
-## 3. Skicka testmeddelande
-
-Kör:
+Du har redan testat:
 
 ```powershell
 python telegram_bot.py send-test
 ```
 
-Om allt fungerar får du ett meddelande i Telegram:
+Om du får ett Telegram-meddelande fungerar Telegram-delen.
 
-```text
-Hej! Din jobbmail-bot kan skicka Telegram-notiser.
-```
+## 2. Lägg aldrig hemligheter i GitHub
 
-## 4. Skicka eget meddelande
+Filen `.env` är ignorerad av git och ska bara finnas lokalt på din dator.
 
-```powershell
-python telegram_bot.py send "Viktigt jobbmail: du har fått en intervju."
-```
-
-## 5. Installera Python-bibliotek
-
-Kör detta i bot-mappen:
-
-```powershell
-python -m pip install -r requirements.txt
-```
-
-## 6. Skapa Gmail API credentials
-
-Du ska inte skriva ditt Gmail-lösenord i koden. Gmail-delen använder Google OAuth.
-
-1. Gå till Google Cloud Console.
-2. Skapa ett nytt projekt, till exempel `Jobbmail Bot`.
-3. Aktivera `Gmail API`.
-4. Gå till OAuth consent screen och skapa en app i testläge.
-5. Lägg till din mail som test user:
-
-```text
-mahdi.mosavi.work@gmail.com
-```
-
-6. Skapa OAuth Client ID med typen `Desktop app`.
-7. Ladda ner JSON-filen.
-8. Döp filen till `credentials.json`.
-9. Lägg `credentials.json` i samma mapp som `gmail_ai_watcher.py`.
-
-## 7. Lägg till Gmail och AI i `.env`
-
-Öppna `.env`:
+Fyll i `.env` genom att köra:
 
 ```powershell
 notepad .env
 ```
 
-Se till att dessa rader finns:
+## 3. Gratis Gmail-väg: IMAP + App Password
+
+Om Google Cloud visar en ruta om betalning, prepayment eller billing, lämna den sidan.
+
+Gör istället detta:
+
+1. Gå till ditt Google-konto.
+2. Öppna Security / Säkerhet.
+3. Slå på 2-Step Verification om den inte redan är på.
+4. Öppna Google App Passwords:
+
+```text
+https://myaccount.google.com/apppasswords
+```
+
+5. Skapa ett app password, till exempel med namnet `Jobbmail Bot`.
+6. Kopiera lösenordet med 16 tecken.
+
+Viktigt: använd inte ditt vanliga Gmail-lösenord i boten.
+
+## 4. Fyll i `.env`
+
+Din `.env` ska innehålla ungefär detta:
 
 ```env
+TELEGRAM_BOT_TOKEN=din_telegram_token
+TELEGRAM_CHAT_ID=ditt_chat_id
+
 GMAIL_ACCOUNT=mahdi.mosavi.work@gmail.com
-GMAIL_QUERY=is:unread newer_than:30d
+GMAIL_APP_PASSWORD=ditt_16_tecken_google_app_password
+IMAP_HOST=imap.gmail.com
+IMAP_MAILBOX=INBOX
+IMAP_SEARCH=UNSEEN
 MAX_EMAILS=10
+
 OPENAI_API_KEY=
 OPENAI_MODEL=gpt-5.4-nano
 NOTIFY_REJECTIONS=true
 ```
 
-Om `OPENAI_API_KEY` är tom använder scriptet enkel regelbaserad klassning. När du lägger in en OpenAI API-nyckel använder det AI-klassning.
+Om `OPENAI_API_KEY` är tom använder boten regelbaserad klassificering. Det räcker för första versionen.
 
-## 8. Logga in mot Gmail
+## 5. Testa Gmail-inloggning
 
-Kör:
+```powershell
+python gmail_imap_watcher.py auth
+```
+
+Om det fungerar ser du:
+
+```text
+Gmail IMAP-inloggning fungerar for: mahdi.mosavi.work@gmail.com
+```
+
+## 6. Se vilka mail den hittar
+
+```powershell
+python gmail_imap_watcher.py preview
+```
+
+Standard är att bara läsa olästa mail:
+
+```env
+IMAP_SEARCH=UNSEEN
+```
+
+## 7. Testa utan att skicka Telegram
+
+```powershell
+python gmail_imap_watcher.py check-once --dry-run
+```
+
+Det visar vad den skulle skicka till Telegram, men skickar inget.
+
+## 8. Kör på riktigt
+
+```powershell
+python gmail_imap_watcher.py check-once
+```
+
+Om ett mail verkar viktigt skickas en Telegram-notis.
+
+## 9. Testa klassificering med text
+
+```powershell
+python gmail_imap_watcher.py classify-text "Tack för din ansökan, vi återkommer."
+python gmail_imap_watcher.py classify-text "Vi vill gärna boka en intervju med dig nästa vecka."
+```
+
+## 10. Installera extra Python-bibliotek
+
+För IMAP-vägen behövs inga extra bibliotek om du kör utan OpenAI API.
+
+Om du vill använda OpenAI API eller den gamla Google Cloud-vägen:
+
+```powershell
+python -m pip install -r requirements.txt
+```
+
+## 11. Alternativ: Gmail API via Google Cloud
+
+Det här är den gamla OAuth-vägen. Hoppa över den om Google ber om prepayment.
+
+1. Skapa Google Cloud-projekt.
+2. Aktivera Gmail API.
+3. Skapa OAuth consent screen i testläge.
+4. Lägg till test user: `mahdi.mosavi.work@gmail.com`.
+5. Skapa OAuth Client ID med typen `Desktop app`.
+6. Ladda ner JSON-filen.
+7. Döp den till `credentials.json`.
+8. Lägg den i samma mapp som `gmail_ai_watcher.py`.
+
+Kör sedan:
 
 ```powershell
 python gmail_ai_watcher.py auth
-```
-
-En webbläsare öppnas. Logga in med:
-
-```text
-mahdi.mosavi.work@gmail.com
-```
-
-Om Google visar att appen är i testläge, välj att fortsätta till din egen app.
-
-## 9. Förhandsgranska mail
-
-```powershell
 python gmail_ai_watcher.py preview
-```
-
-Det visar vilka olästa mail som matchar:
-
-```text
-is:unread newer_than:30d
-```
-
-## 10. Testa utan att skicka Telegram
-
-```powershell
 python gmail_ai_watcher.py check-once --dry-run
 ```
 
-## 11. Kör på riktigt
-
-```powershell
-python gmail_ai_watcher.py check-once
-```
-
-Om ett mail är viktigt skickas en Telegram-notis.
-
-## 12. Testa AI/regler med text
-
-```powershell
-python gmail_ai_watcher.py classify-text "Tack för din ansökan, vi återkommer."
-python gmail_ai_watcher.py classify-text "Vi vill gärna boka en intervju med dig nästa vecka."
-```

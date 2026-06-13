@@ -1,0 +1,284 @@
+from __future__ import annotations
+
+import argparse
+import email.utils
+import imaplib
+import json
+import os
+from email import policy
+from email.header import decode_header, make_header
+from email.message import EmailMessage as ParsedEmailMessage
+from email.parser import BytesParser
+from pathlib import Path
+from typing import Iterable
+
+import telegram_bot
+from gmail_ai_watcher import (
+    EmailMessage,
+    build_telegram_text,
+    classify_with_openai,
+    env_int,
+    should_notify,
+    strip_html,
+)
+
+
+BASE_DIR = Path(__file__).resolve().parent
+STATE_FILE = BASE_DIR / "processed_imap_emails.json"
+
+
+def require_env(name: str) -> str:
+    value = os.environ.get(name, "").strip()
+    if not value or value.startswith("klistra_in_"):
+        raise SystemExit(f"Saknar {name}. Oppna .env och fyll i vardet.")
+    return value
+
+
+def decode_header_value(value: str | None, default: str = "") -> str:
+    if not value:
+        return default
+    try:
+        return str(make_header(decode_header(value)))
+    except Exception:
+        return value
+
+
+def normalize_app_password(value: str) -> str:
+    return value.replace(" ", "").strip()
+
+
+def load_state() -> set[str]:
+    if not STATE_FILE.exists():
+        return set()
+    try:
+        data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return set()
+    return set(data.get("processed_message_ids", []))
+
+
+def save_state(processed_message_ids: set[str]) -> None:
+    data = {"processed_message_ids": sorted(processed_message_ids)}
+    STATE_FILE.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
+def connect() -> imaplib.IMAP4_SSL:
+    host = os.environ.get("IMAP_HOST", "imap.gmail.com").strip() or "imap.gmail.com"
+    username = require_env("GMAIL_ACCOUNT")
+    app_password = normalize_app_password(require_env("GMAIL_APP_PASSWORD"))
+
+    client = imaplib.IMAP4_SSL(host)
+    try:
+        client.login(username, app_password)
+    except imaplib.IMAP4.error as error:
+        raise SystemExit(
+            "Kunde inte logga in pa Gmail IMAP. Kontrollera att 2-Step Verification ar pa "
+            "och att GMAIL_APP_PASSWORD ar ett Google App Password, inte ditt vanliga Gmail-losenord."
+        ) from error
+
+    mailbox = os.environ.get("IMAP_MAILBOX", "INBOX").strip() or "INBOX"
+    status, _ = client.select(mailbox, readonly=True)
+    if status != "OK":
+        raise SystemExit(f"Kunde inte oppna mailbox: {mailbox}")
+
+    return client
+
+
+def search_uids(client: imaplib.IMAP4_SSL, max_results: int) -> list[str]:
+    criteria = os.environ.get("IMAP_SEARCH", "UNSEEN").strip() or "UNSEEN"
+    status, data = client.uid("search", None, criteria)
+    if status != "OK" or not data:
+        return []
+
+    uids = data[0].decode("ascii", errors="replace").split()
+    return uids[-max_results:]
+
+
+def fetch_message(client: imaplib.IMAP4_SSL, uid: str) -> ParsedEmailMessage | None:
+    status, data = client.uid("fetch", uid, "(BODY.PEEK[])")
+    if status != "OK":
+        return None
+
+    for item in data:
+        if isinstance(item, tuple):
+            return BytesParser(policy=policy.default).parsebytes(item[1])
+    return None
+
+
+def text_parts(message: ParsedEmailMessage, content_type: str) -> Iterable[str]:
+    if message.is_multipart():
+        for part in message.walk():
+            if part.get_content_maintype() == "multipart":
+                continue
+            if part.get_content_disposition() == "attachment":
+                continue
+            if part.get_content_type() != content_type:
+                continue
+            try:
+                yield part.get_content()
+            except Exception:
+                payload = part.get_payload(decode=True) or b""
+                charset = part.get_content_charset() or "utf-8"
+                yield payload.decode(charset, errors="replace")
+    elif message.get_content_type() == content_type:
+        try:
+            yield message.get_content()
+        except Exception:
+            payload = message.get_payload(decode=True) or b""
+            charset = message.get_content_charset() or "utf-8"
+            yield payload.decode(charset, errors="replace")
+
+
+def extract_body(message: ParsedEmailMessage) -> str:
+    plain = "\n".join(text_parts(message, "text/plain")).strip()
+    if plain:
+        return plain
+
+    html = "\n".join(text_parts(message, "text/html")).strip()
+    if html:
+        return strip_html(html)
+
+    return ""
+
+
+def parse_message(uid: str, message: ParsedEmailMessage) -> EmailMessage:
+    message_id = message.get("Message-ID") or uid
+    subject = decode_header_value(message.get("Subject"), "(utan amne)")
+    sender = decode_header_value(message.get("From"), "")
+    date = decode_header_value(message.get("Date"), "")
+    body = extract_body(message)
+    snippet = body[:240].replace("\n", " ")
+
+    return EmailMessage(
+        message_id=f"imap:{message_id}",
+        thread_id=f"imap:{uid}",
+        sender=sender,
+        subject=subject,
+        date=date,
+        snippet=snippet,
+        body=body,
+    )
+
+
+def auth_command() -> None:
+    client = connect()
+    try:
+        username = require_env("GMAIL_ACCOUNT")
+        status, data = client.noop()
+        if status == "OK":
+            print(f"Gmail IMAP-inloggning fungerar for: {username}")
+        else:
+            print(f"Inloggning lyckades, men NOOP gav status: {status} {data}")
+    finally:
+        client.logout()
+
+
+def preview_command(max_results: int) -> None:
+    client = connect()
+    try:
+        uids = search_uids(client, max_results)
+        if not uids:
+            print("Inga mail hittades med IMAP_SEARCH.")
+            return
+
+        print(f"Hittade {len(uids)} mail.\n")
+        for uid in uids:
+            parsed = fetch_message(client, uid)
+            if not parsed:
+                continue
+            email_message = parse_message(uid, parsed)
+            print(f"- {email_message.date} | {email_message.sender} | {email_message.subject}")
+    finally:
+        client.logout()
+
+
+def check_once_command(max_results: int, dry_run: bool) -> None:
+    client = connect()
+    processed = load_state()
+    new_count = 0
+    notified_count = 0
+
+    try:
+        for uid in search_uids(client, max_results):
+            parsed = fetch_message(client, uid)
+            if not parsed:
+                continue
+
+            email_message = parse_message(uid, parsed)
+            if email_message.message_id in processed:
+                continue
+
+            classification = classify_with_openai(email_message)
+            new_count += 1
+
+            print(
+                f"{email_message.subject} -> {classification.get('category')} "
+                f"({classification.get('importance')})"
+            )
+
+            if should_notify(classification):
+                notified_count += 1
+                telegram_text = build_telegram_text(email_message, classification)
+                if dry_run:
+                    print("\n--- Telegram-preview ---")
+                    print(telegram_text)
+                    print("--- slut ---\n")
+                else:
+                    telegram_bot.send_message(telegram_text)
+
+            processed.add(email_message.message_id)
+    finally:
+        client.logout()
+
+    save_state(processed)
+    print(f"Klart. Nya mail: {new_count}. Telegram-notiser: {notified_count}.")
+
+
+def classify_text_command(text: str) -> None:
+    demo_email = EmailMessage(
+        message_id="demo",
+        thread_id="demo",
+        sender="demo@example.com",
+        subject="Demo",
+        date=email.utils.formatdate(),
+        snippet=text[:200],
+        body=text,
+    )
+    print(json.dumps(classify_with_openai(demo_email), indent=2, ensure_ascii=False))
+
+
+def main() -> None:
+    telegram_bot.load_env()
+
+    parser = argparse.ArgumentParser(
+        description="Las Gmail gratis via IMAP och skicka viktiga jobbmail till Telegram."
+    )
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    subparsers.add_parser("auth", help="Testa Gmail IMAP-inloggning.")
+
+    preview = subparsers.add_parser("preview", help="Visa mail som matchar IMAP_SEARCH.")
+    preview.add_argument("--max", type=int, default=env_int("MAX_EMAILS", 10))
+
+    check = subparsers.add_parser("check-once", help="Klassificera nya mail och notifiera Telegram.")
+    check.add_argument("--max", type=int, default=env_int("MAX_EMAILS", 10))
+    check.add_argument("--dry-run", action="store_true", help="Visa Telegram-text utan att skicka.")
+
+    demo = subparsers.add_parser("classify-text", help="Testa klassificering pa inklistrad text.")
+    demo.add_argument("text")
+
+    args = parser.parse_args()
+
+    if args.command == "auth":
+        auth_command()
+    elif args.command == "preview":
+        preview_command(max_results=args.max)
+    elif args.command == "check-once":
+        check_once_command(max_results=args.max, dry_run=args.dry_run)
+    elif args.command == "classify-text":
+        classify_text_command(args.text)
+
+
+if __name__ == "__main__":
+    main()
+
