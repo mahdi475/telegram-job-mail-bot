@@ -5,6 +5,8 @@ import base64
 import json
 import os
 import re
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from pathlib import Path
@@ -449,22 +451,8 @@ def classify_with_rules_v2(email: EmailMessage) -> dict[str, Any]:
     }
 
 
-def classify_with_openai(email: EmailMessage) -> dict[str, Any]:
-    api_key = os.environ.get("OPENAI_API_KEY", "").strip()
-    if not api_key or api_key.startswith("valfritt_"):
-        return classify_with_rules_v2(email)
-
-    try:
-        from openai import OpenAI
-    except ImportError as error:
-        raise SystemExit(
-            "OpenAI-biblioteket saknas. Kor: python -m pip install -r requirements.txt"
-        ) from error
-
-    model = os.environ.get("OPENAI_MODEL", "gpt-5.4-nano").strip() or "gpt-5.4-nano"
-    max_body_chars = env_int("MAX_BODY_CHARS", 5000)
-
-    schema = {
+def classification_schema() -> dict[str, Any]:
+    return {
         "type": "object",
         "properties": {
             "category": {
@@ -501,6 +489,115 @@ def classify_with_openai(email: EmailMessage) -> dict[str, Any]:
         "additionalProperties": False,
     }
 
+
+def classification_prompt(email: EmailMessage) -> str:
+    max_body_chars = env_int("MAX_BODY_CHARS", 5000)
+    return (
+        "Du ar en mycket noggrann jobbmail-assistent for en person som soker manga jobb.\n"
+        "Avgor om mailet kraver uppmarksamhet fran anvandaren.\n"
+        "Satt high endast nar mailet tydligt handlar om intervju, bokning, screening, "
+        "arbetsprov, assessment, erbjudande, deadline, dokument som maste skickas, "
+        "eller att anvandaren behover svara.\n"
+        "Satt low for rena mottagningsbekraftelser, tack-for-din-ansokan, nyhetsbrev, "
+        "Google security alerts, och feedback/survey-mail som 'How was your recruiting experience?'.\n"
+        "Satt medium for avslag, om inte mailet uttryckligen kraver svar.\n"
+        "Var forsiktig: ett mail ar inte high bara for att det innehaller ord som "
+        "recruiting, experience, process eller application.\n\n"
+        "Returnera endast JSON med dessa falt: category, importance, requires_action, "
+        "summary, suggested_action, deadline, confidence.\n\n"
+        f"Fran: {email.sender}\n"
+        f"Datum: {email.date}\n"
+        f"Amne: {email.subject}\n"
+        f"Snippet: {email.snippet}\n"
+        f"Body:\n{email.body[:max_body_chars]}"
+    )
+
+
+def parse_json_text(text: str) -> dict[str, Any]:
+    cleaned = text.strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
+        cleaned = re.sub(r"\s*```$", "", cleaned)
+    return json.loads(cleaned)
+
+
+def extract_gemini_text(response: dict[str, Any]) -> str:
+    candidates = response.get("candidates") or []
+    for candidate in candidates:
+        content = candidate.get("content") or {}
+        for part in content.get("parts") or []:
+            text = part.get("text")
+            if text:
+                return text
+    raise ValueError("Gemini returnerade inget textinnehall.")
+
+
+def classify_with_gemini(email: EmailMessage) -> dict[str, Any]:
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key or api_key.startswith("valfritt_"):
+        return classify_with_rules_v2(email)
+
+    model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash-lite").strip()
+    if not model:
+        model = "gemini-2.5-flash-lite"
+
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    payload = {
+        "contents": [
+            {
+                "role": "user",
+                "parts": [{"text": classification_prompt(email)}],
+            }
+        ],
+        "generationConfig": {
+            "temperature": 0,
+            "responseMimeType": "application/json",
+            "responseSchema": classification_schema(),
+        },
+    }
+
+    request = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "x-goog-api-key": api_key,
+        },
+        method="POST",
+    )
+
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            data = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as error:
+        body = error.read().decode("utf-8", errors="replace")
+        raise SystemExit(f"Gemini API-fel: {error.code}\n{body}") from error
+    except urllib.error.URLError as error:
+        raise SystemExit(f"Kunde inte na Gemini API: {error}") from error
+
+    try:
+        return parse_json_text(extract_gemini_text(data))
+    except (ValueError, json.JSONDecodeError) as error:
+        raise SystemExit(f"Kunde inte tolka Gemini-svaret som JSON: {error}") from error
+
+
+def classify_with_openai(email: EmailMessage) -> dict[str, Any]:
+    gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if gemini_key and not gemini_key.startswith("valfritt_"):
+        return classify_with_gemini(email)
+
+    api_key = os.environ.get("OPENAI_API_KEY", "").strip()
+    if not api_key or api_key.startswith("valfritt_"):
+        return classify_with_rules_v2(email)
+
+    try:
+        from openai import OpenAI
+    except ImportError as error:
+        raise SystemExit(
+            "OpenAI-biblioteket saknas. Kor: python -m pip install -r requirements.txt"
+        ) from error
+
+    model = os.environ.get("OPENAI_MODEL", "gpt-5.4-nano").strip() or "gpt-5.4-nano"
     client = OpenAI(api_key=api_key)
     response = client.responses.create(
         model=model,
@@ -521,14 +618,14 @@ def classify_with_openai(email: EmailMessage) -> dict[str, Any]:
             f"Datum: {email.date}\n"
             f"Amne: {email.subject}\n"
             f"Snippet: {email.snippet}\n"
-            f"Body:\n{email.body[:max_body_chars]}"
+            f"Body:\n{email.body[:env_int('MAX_BODY_CHARS', 5000)]}"
         ),
         text={
             "format": {
                 "type": "json_schema",
                 "name": "job_email_classification",
                 "strict": True,
-                "schema": schema,
+                "schema": classification_schema(),
             }
         },
     )

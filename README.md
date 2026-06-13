@@ -65,6 +65,8 @@ IMAP_MAILBOX=INBOX
 IMAP_SEARCH=UNSEEN
 MAX_EMAILS=10
 
+GEMINI_API_KEY=
+GEMINI_MODEL=gemini-2.5-flash-lite
 OPENAI_API_KEY=
 OPENAI_MODEL=gpt-5.4-nano
 MAX_BODY_CHARS=5000
@@ -130,28 +132,23 @@ python gmail_imap_watcher.py classify-text "Vi vill gärna boka en intervju med 
 
 For 200+ jobb ar lokal regelklassning okej som backup, men du vill helst ha en riktig liten AI-hjarna.
 
-1. Skapa en OpenAI API-nyckel.
-2. Installera paketen:
-
-```powershell
-python -m pip install -r requirements.txt
-```
-
-3. Oppna `.env`:
+1. Skapa en Gemini API-nyckel i Google AI Studio.
+2. Oppna `.env`:
 
 ```powershell
 notepad .env
 ```
 
-4. Fyll i:
+3. Fyll i:
 
 ```env
-OPENAI_API_KEY=din_openai_api_key
-OPENAI_MODEL=gpt-5.4-nano
+GEMINI_API_KEY=din_gemini_api_key
+GEMINI_MODEL=gemini-2.5-flash-lite
 MAX_BODY_CHARS=5000
 ```
 
-Nar `OPENAI_API_KEY` finns skickas amne, avsandare och mailtext till OpenAI for klassificering.
+Nar `GEMINI_API_KEY` finns skickas amne, avsandare och mailtext till Gemini for klassificering.
+Om du hellre vill anvanda OpenAI senare kan du fylla i `OPENAI_API_KEY`; Gemini anvands forst om bada finns.
 
 ## 11. Installera extra Python-bibliotek
 
