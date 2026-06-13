@@ -76,12 +76,32 @@ def connect() -> imaplib.IMAP4_SSL:
             "och att GMAIL_APP_PASSWORD ar ett Google App Password, inte ditt vanliga Gmail-losenord."
         ) from error
 
-    mailbox = os.environ.get("IMAP_MAILBOX", "INBOX").strip() or "INBOX"
-    status, _ = client.select(mailbox, readonly=True)
-    if status != "OK":
-        raise SystemExit(f"Kunde inte oppna mailbox: {mailbox}")
-
     return client
+
+
+def mailbox_names() -> list[str]:
+    raw = os.environ.get("IMAP_MAILBOXES", "").strip()
+    if not raw:
+        raw = os.environ.get("IMAP_MAILBOX", "INBOX").strip() or "INBOX"
+
+    names = []
+    for part in raw.split(","):
+        name = part.strip()
+        if name and name not in names:
+            names.append(name)
+    return names or ["INBOX"]
+
+
+def select_mailbox(client: imaplib.IMAP4_SSL, mailbox: str) -> bool:
+    mailbox_arg = mailbox
+    if any(char.isspace() for char in mailbox):
+        mailbox_arg = '"' + mailbox.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+    status, _ = client.select(mailbox_arg, readonly=True)
+    if status == "OK":
+        return True
+    print(f"Kunde inte oppna mailbox, hoppar over: {mailbox}")
+    return False
 
 
 def search_uids(client: imaplib.IMAP4_SSL, max_results: int) -> list[str]:
@@ -141,8 +161,8 @@ def extract_body(message: ParsedEmailMessage) -> str:
     return ""
 
 
-def parse_message(uid: str, message: ParsedEmailMessage) -> EmailMessage:
-    message_id = message.get("Message-ID") or uid
+def parse_message(uid: str, message: ParsedEmailMessage, mailbox: str = "INBOX") -> EmailMessage:
+    message_id = message.get("Message-ID") or f"{mailbox}:{uid}"
     subject = decode_header_value(message.get("Subject"), "(utan amne)")
     sender = decode_header_value(message.get("From"), "")
     date = decode_header_value(message.get("Date"), "")
@@ -151,7 +171,7 @@ def parse_message(uid: str, message: ParsedEmailMessage) -> EmailMessage:
 
     return EmailMessage(
         message_id=f"imap:{message_id}",
-        thread_id=f"imap:{uid}",
+        thread_id=f"imap:{mailbox}:{uid}",
         sender=sender,
         subject=subject,
         date=date,
@@ -164,30 +184,48 @@ def auth_command() -> None:
     client = connect()
     try:
         username = require_env("GMAIL_ACCOUNT")
-        status, data = client.noop()
-        if status == "OK":
+        mailbox = mailbox_names()[0]
+        if select_mailbox(client, mailbox):
             print(f"Gmail IMAP-inloggning fungerar for: {username}")
         else:
-            print(f"Inloggning lyckades, men NOOP gav status: {status} {data}")
+            print(f"Inloggning lyckades, men kunde inte oppna mailbox: {mailbox}")
     finally:
         client.logout()
 
 
 def preview_command(max_results: int) -> None:
     client = connect()
+    total = 0
+    seen_message_ids: set[str] = set()
     try:
-        uids = search_uids(client, max_results)
-        if not uids:
-            print("Inga mail hittades med IMAP_SEARCH.")
-            return
-
-        print(f"Hittade {len(uids)} mail.\n")
-        for uid in uids:
-            parsed = fetch_message(client, uid)
-            if not parsed:
+        for mailbox in mailbox_names():
+            if not select_mailbox(client, mailbox):
                 continue
-            email_message = parse_message(uid, parsed)
-            print(f"- {email_message.date} | {email_message.sender} | {email_message.subject}")
+
+            uids = search_uids(client, max_results)
+            mailbox_lines = []
+            for uid in uids:
+                parsed = fetch_message(client, uid)
+                if not parsed:
+                    continue
+                email_message = parse_message(uid, parsed, mailbox=mailbox)
+                if email_message.message_id in seen_message_ids:
+                    continue
+                seen_message_ids.add(email_message.message_id)
+                mailbox_lines.append(
+                    f"- {email_message.date} | {email_message.sender} | {email_message.subject}"
+                )
+
+            mailbox_count = len(mailbox_lines)
+            total += mailbox_count
+            print(f"{mailbox}: hittade {mailbox_count} unika mail.\n")
+            for line in mailbox_lines:
+                print(line)
+            if mailbox_lines:
+                print()
+
+        if total == 0:
+            print("Inga mail hittades med IMAP_SEARCH.")
     finally:
         client.logout()
 
@@ -195,39 +233,45 @@ def preview_command(max_results: int) -> None:
 def check_once(max_results: int, dry_run: bool) -> dict[str, int]:
     client = connect()
     processed = load_state()
+    seen_message_ids = set(processed)
     new_count = 0
     notified_count = 0
 
     try:
-        for uid in search_uids(client, max_results):
-            parsed = fetch_message(client, uid)
-            if not parsed:
+        for mailbox in mailbox_names():
+            if not select_mailbox(client, mailbox):
                 continue
 
-            email_message = parse_message(uid, parsed)
-            if email_message.message_id in processed:
-                continue
+            for uid in search_uids(client, max_results):
+                parsed = fetch_message(client, uid)
+                if not parsed:
+                    continue
 
-            classification = classify_with_openai(email_message)
-            new_count += 1
+                email_message = parse_message(uid, parsed, mailbox=mailbox)
+                if email_message.message_id in seen_message_ids:
+                    continue
 
-            print(
-                f"{email_message.subject} -> {classification.get('category')} "
-                f"({classification.get('importance')})"
-            )
+                classification = classify_with_openai(email_message)
+                new_count += 1
 
-            if should_notify(classification):
-                notified_count += 1
-                telegram_text = build_telegram_text(email_message, classification)
-                if dry_run:
-                    print("\n--- Telegram-preview ---")
-                    print(telegram_text)
-                    print("--- slut ---\n")
-                else:
-                    telegram_bot.send_message(telegram_text)
+                print(
+                    f"{mailbox}: {email_message.subject} -> {classification.get('category')} "
+                    f"({classification.get('importance')})"
+                )
 
-            if not dry_run:
-                processed.add(email_message.message_id)
+                if should_notify(classification):
+                    notified_count += 1
+                    telegram_text = build_telegram_text(email_message, classification)
+                    if dry_run:
+                        print("\n--- Telegram-preview ---")
+                        print(telegram_text)
+                        print("--- slut ---\n")
+                    else:
+                        telegram_bot.send_message(telegram_text)
+
+                if not dry_run:
+                    processed.add(email_message.message_id)
+                seen_message_ids.add(email_message.message_id)
     finally:
         client.logout()
 

@@ -160,14 +160,22 @@ def handle_update(update: dict) -> None:
         try:
             client = gmail_imap_watcher.connect()
             try:
-                uids = gmail_imap_watcher.search_uids(client, max_results)
+                seen_message_ids = set()
+                for mailbox in gmail_imap_watcher.mailbox_names():
+                    if gmail_imap_watcher.select_mailbox(client, mailbox):
+                        for uid in gmail_imap_watcher.search_uids(client, max_results):
+                            parsed = gmail_imap_watcher.fetch_message(client, uid)
+                            if not parsed:
+                                continue
+                            email_message = gmail_imap_watcher.parse_message(uid, parsed, mailbox=mailbox)
+                            seen_message_ids.add(email_message.message_id)
             finally:
                 client.logout()
         except SystemExit as error:
             send(chat_id, f"Kunde inte lasa Gmail:\n{error}")
             return
 
-        send(chat_id, f"Jag hittade {len(uids)} olasta mail som matchar IMAP_SEARCH.")
+        send(chat_id, f"Jag hittade {len(seen_message_ids)} unika mail som matchar IMAP_SEARCH i valda mappar.")
         return
 
     if command == "reset":
@@ -195,6 +203,7 @@ def status_text() -> str:
         "Status",
         "",
         f"Gmail: {env_value('GMAIL_ACCOUNT') or 'saknas'}",
+        f"Mappar: {', '.join(gmail_imap_watcher.mailbox_names())}",
         f"IMAP_SEARCH: {env_value('IMAP_SEARCH') or 'UNSEEN'}",
         f"MAX_EMAILS: {env_value('MAX_EMAILS') or '10'}",
         f"Schema: {', '.join(schedule_times()) or 'av'}",
