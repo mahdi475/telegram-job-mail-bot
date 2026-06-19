@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import email.utils
 import json
 import os
 import re
@@ -476,6 +477,11 @@ def classification_schema() -> dict[str, Any]:
             "suggested_action": {"type": "string"},
             "deadline": {"type": "string", "nullable": True},
             "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+            "company_name": {"type": "string", "nullable": True},
+            "application_status": {
+                "type": "string",
+                "enum": ["rejected", "active", "unknown", "not_job_related"],
+            },
         },
         "required": [
             "category",
@@ -485,8 +491,53 @@ def classification_schema() -> dict[str, Any]:
             "suggested_action",
             "deadline",
             "confidence",
+            "company_name",
+            "application_status",
         ],
     }
+
+
+def company_name_from_sender(sender: str) -> str:
+    display_name, address = email.utils.parseaddr(sender)
+    if display_name:
+        return display_name.strip().strip('"')
+
+    domain = address.rsplit("@", 1)[-1].lower() if "@" in address else ""
+    if not domain:
+        return "Okant foretag"
+
+    company = domain.split(".")[0].replace("-", " ").replace("_", " ").strip()
+    return company.title() or "Okant foretag"
+
+
+def normalize_classification(
+    email: EmailMessage,
+    classification: dict[str, Any],
+) -> dict[str, Any]:
+    result = dict(classification)
+    category = str(result.get("category") or "other")
+
+    company_name = str(result.get("company_name") or "").strip()
+    result["company_name"] = company_name or company_name_from_sender(email.sender)
+
+    status = result.get("application_status")
+    if status not in {"rejected", "active", "unknown", "not_job_related"}:
+        if category == "rejection":
+            status = "rejected"
+        elif category in {
+            "interview_invitation",
+            "next_step",
+            "assessment",
+            "offer",
+            "confirmation",
+        }:
+            status = "active"
+        elif category in {"security_alert", "newsletter_or_spam", "survey_or_feedback"}:
+            status = "not_job_related"
+        else:
+            status = "unknown"
+    result["application_status"] = status
+    return result
 
 
 def classification_prompt(email: EmailMessage) -> str:
@@ -502,8 +553,13 @@ def classification_prompt(email: EmailMessage) -> str:
         "Satt medium for avslag, om inte mailet uttryckligen kraver svar.\n"
         "Var forsiktig: ett mail ar inte high bara for att det innehaller ord som "
         "recruiting, experience, process eller application.\n\n"
+        "Identifiera foretaget bakom jobbansokan. Satt application_status till rejected "
+        "endast nar mailet tydligt sager att kandidaten inte gar vidare. Satt active nar "
+        "mailet tydligt ar jobbrelaterat och ansokan ar mottagen, pagar, har nasta steg, "
+        "intervju, assessment eller erbjudande. Satt unknown om jobbstatusen ar oklar och "
+        "not_job_related for sakerhetsmail, nyhetsbrev, spam och enkäter.\n\n"
         "Returnera endast JSON med dessa falt: category, importance, requires_action, "
-        "summary, suggested_action, deadline, confidence.\n\n"
+        "summary, suggested_action, deadline, confidence, company_name, application_status.\n\n"
         f"Fran: {email.sender}\n"
         f"Datum: {email.date}\n"
         f"Amne: {email.subject}\n"
@@ -534,7 +590,7 @@ def extract_gemini_text(response: dict[str, Any]) -> str:
 def classify_with_gemini(email: EmailMessage) -> dict[str, Any]:
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key or api_key.startswith("valfritt_"):
-        return classify_with_rules_v2(email)
+        return normalize_classification(email, classify_with_rules_v2(email))
 
     model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash-lite").strip()
     if not model:
@@ -575,7 +631,7 @@ def classify_with_gemini(email: EmailMessage) -> dict[str, Any]:
         raise SystemExit(f"Kunde inte na Gemini API: {error}") from error
 
     try:
-        return parse_json_text(extract_gemini_text(data))
+        return normalize_classification(email, parse_json_text(extract_gemini_text(data)))
     except (ValueError, json.JSONDecodeError) as error:
         raise SystemExit(f"Kunde inte tolka Gemini-svaret som JSON: {error}") from error
 
@@ -587,7 +643,7 @@ def classify_with_openai(email: EmailMessage) -> dict[str, Any]:
 
     api_key = os.environ.get("OPENAI_API_KEY", "").strip()
     if not api_key or api_key.startswith("valfritt_"):
-        return classify_with_rules_v2(email)
+        return normalize_classification(email, classify_with_rules_v2(email))
 
     try:
         from openai import OpenAI
@@ -610,7 +666,10 @@ def classify_with_openai(email: EmailMessage) -> dict[str, Any]:
             "Google security alerts, och feedback/survey-mail som 'How was your recruiting experience?'. "
             "Satt medium for avslag, om inte mailet uttryckligen kraver svar. "
             "Var forsiktig: ett mail ar inte high bara for att det innehaller ord som "
-            "recruiting, experience, process eller application."
+            "recruiting, experience, process eller application. "
+            "Identifiera foretaget och satt application_status till rejected endast vid "
+            "ett tydligt avslag, active for en tydligt pagaende jobbprocess, unknown om "
+            "statusen ar oklar och not_job_related for mail som inte ar jobbrelaterade."
         ),
         input=(
             f"Fran: {email.sender}\n"
@@ -629,7 +688,7 @@ def classify_with_openai(email: EmailMessage) -> dict[str, Any]:
         },
     )
 
-    return json.loads(response.output_text)
+    return normalize_classification(email, json.loads(response.output_text))
 
 
 def should_notify(classification: dict[str, Any]) -> bool:

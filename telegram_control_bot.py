@@ -6,6 +6,7 @@ import unicodedata
 from datetime import datetime
 import json
 from pathlib import Path
+from typing import Any
 
 import gmail_imap_watcher
 import telegram_bot
@@ -17,7 +18,7 @@ SCHEDULE_STATE_FILE = BASE_DIR / "schedule_state.json"
 
 HELP_TEXT = """Jobbmail-bot kommandon:
 
-/check - las nya olasta mail och skicka viktiga notiser
+/check - lista avslag och pågående processer, sedan viktiga notiser
 /preview - visa hur manga olasta mail som hittas
 /reset - glom lokal historik over behandlade mail
 /status - visa om boten, Gmail och AI verkar redo
@@ -232,27 +233,81 @@ def schedule_text() -> str:
     )
 
 
-def run_mail_check() -> dict[str, int]:
+def run_mail_check() -> dict[str, Any]:
     return gmail_imap_watcher.check_once(
         max_results=env_int("MAX_EMAILS", 10),
         dry_run=False,
+        send_notifications=False,
     )
 
 
-def send_check_summary(chat_id: int | str, result: dict[str, int], prefix: str) -> None:
+def application_report(result: dict[str, Any], prefix: str) -> str:
+    classifications = result.get("classifications") or []
+    rejected = [
+        item for item in classifications if item.get("application_status") == "rejected"
+    ]
+    active = [
+        item for item in classifications if item.get("application_status") == "active"
+    ]
+    unknown = [
+        item for item in classifications if item.get("application_status") == "unknown"
+    ]
+    not_job_related_count = sum(
+        1
+        for item in classifications
+        if item.get("application_status") == "not_job_related"
+    )
+
+    category_labels = {
+        "interview_invitation": "intervju",
+        "next_step": "nästa steg",
+        "assessment": "test eller arbetsprov",
+        "offer": "erbjudande",
+        "confirmation": "ansökan mottagen",
+    }
+
+    lines = [f"{prefix} ANSÖKNINGSSTATUS", ""]
+
+    lines.append("AVSLAG")
+    if rejected:
+        for item in rejected:
+            lines.append(f"- {item['company_name']}: {item['subject']}")
+    else:
+        lines.append("- Inga tydliga avslag hittades.")
+
+    lines.extend(["", "INGET AVSLAG UPPTÄCKT / PROCESSEN VERKAR PÅGÅ"])
+    if active:
+        for item in active:
+            category = item.get("category") or "jobbmail"
+            category_label = category_labels.get(category, "pågående jobbprocess")
+            lines.append(f"- {item['company_name']}: {category_label} - {item['subject']}")
+    else:
+        lines.append("- Inga tydligt pågående ansökningar hittades bland de nya mailen.")
+
+    if unknown:
+        lines.extend(["", "OKLAR JOBBSTATUS"])
+        for item in unknown:
+            lines.append(f"- {item['company_name']}: {item['subject']}")
+
+    if not_job_related_count:
+        lines.extend(
+            [
+                "",
+                f"Övriga mail som inte verkade jobbrelaterade: {not_job_related_count}",
+            ]
+        )
+
+    return "\n".join(lines)
+
+
+def send_check_summary(chat_id: int | str, result: dict[str, Any], prefix: str) -> None:
     if result["new_count"] == 0:
         send(int(chat_id), f"{prefix} Jag hittade inga nya olasta mail.")
-    elif result["notified_count"] == 0:
-        send(
-            int(chat_id),
-            f"{prefix} Jag kollade {result['new_count']} nya mail. Inget verkade akut viktigt.",
-        )
     else:
-        send(
-            int(chat_id),
-            f"{prefix} Jag kollade {result['new_count']} nya mail och skickade "
-            f"{result['notified_count']} viktig(a) notis(er).",
-        )
+        send(int(chat_id), application_report(result, prefix))
+
+    for important_message in result.get("important_messages") or []:
+        send(int(chat_id), important_message)
 
 
 def run_scheduled_checks() -> None:

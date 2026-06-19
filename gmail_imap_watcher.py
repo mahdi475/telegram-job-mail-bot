@@ -10,7 +10,7 @@ from email.header import decode_header, make_header
 from email.message import EmailMessage as ParsedEmailMessage
 from email.parser import BytesParser
 from pathlib import Path
-from typing import Iterable
+from typing import Any, Iterable
 
 import telegram_bot
 from gmail_ai_watcher import (
@@ -230,12 +230,17 @@ def preview_command(max_results: int) -> None:
         client.logout()
 
 
-def check_once(max_results: int, dry_run: bool) -> dict[str, int]:
+def check_once(
+    max_results: int,
+    dry_run: bool,
+    send_notifications: bool = True,
+) -> dict[str, Any]:
     client = connect()
     processed = load_state()
     seen_message_ids = set(processed)
     new_count = 0
-    notified_count = 0
+    important_messages: list[str] = []
+    classifications: list[dict[str, Any]] = []
 
     try:
         for mailbox in mailbox_names():
@@ -253,21 +258,26 @@ def check_once(max_results: int, dry_run: bool) -> dict[str, int]:
 
                 classification = classify_with_openai(email_message)
                 new_count += 1
+                classifications.append(
+                    {
+                        "company_name": classification.get("company_name") or "Okant foretag",
+                        "application_status": classification.get("application_status") or "unknown",
+                        "category": classification.get("category") or "other",
+                        "subject": email_message.subject,
+                        "summary": classification.get("summary") or "",
+                    }
+                )
 
                 print(
                     f"{mailbox}: {email_message.subject} -> {classification.get('category')} "
                     f"({classification.get('importance')})"
                 )
 
-                if should_notify(classification):
-                    notified_count += 1
-                    telegram_text = build_telegram_text(email_message, classification)
-                    if dry_run:
-                        print("\n--- Telegram-preview ---")
-                        print(telegram_text)
-                        print("--- slut ---\n")
-                    else:
-                        telegram_bot.send_message(telegram_text)
+                if (
+                    classification.get("category") != "rejection"
+                    and should_notify(classification)
+                ):
+                    important_messages.append(build_telegram_text(email_message, classification))
 
                 if not dry_run:
                     processed.add(email_message.message_id)
@@ -279,8 +289,24 @@ def check_once(max_results: int, dry_run: bool) -> dict[str, int]:
         save_state(processed)
     else:
         print("Dry-run: ingen historik sparades.")
+
+    if dry_run:
+        for telegram_text in important_messages:
+            print("\n--- Telegram-preview ---")
+            print(telegram_text)
+            print("--- slut ---\n")
+    elif send_notifications:
+        for telegram_text in important_messages:
+            telegram_bot.send_message(telegram_text)
+
+    notified_count = len(important_messages)
     print(f"Klart. Nya mail: {new_count}. Telegram-notiser: {notified_count}.")
-    return {"new_count": new_count, "notified_count": notified_count}
+    return {
+        "new_count": new_count,
+        "notified_count": notified_count,
+        "classifications": classifications,
+        "important_messages": important_messages,
+    }
 
 
 def check_once_command(max_results: int, dry_run: bool) -> None:
