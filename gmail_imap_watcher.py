@@ -5,6 +5,8 @@ import email.utils
 import imaplib
 import json
 import os
+import re
+import unicodedata
 from email import policy
 from email.header import decode_header, make_header
 from email.message import EmailMessage as ParsedEmailMessage
@@ -16,6 +18,7 @@ import telegram_bot
 from gmail_ai_watcher import (
     EmailMessage,
     build_telegram_text,
+    classify_batch_with_gemini,
     classify_with_openai,
     env_int,
     should_notify,
@@ -104,8 +107,13 @@ def select_mailbox(client: imaplib.IMAP4_SSL, mailbox: str) -> bool:
     return False
 
 
-def search_uids(client: imaplib.IMAP4_SSL, max_results: int) -> list[str]:
-    criteria = os.environ.get("IMAP_SEARCH", "UNSEEN").strip() or "UNSEEN"
+def search_uids(
+    client: imaplib.IMAP4_SSL,
+    max_results: int,
+    criteria: str | None = None,
+) -> list[str]:
+    if criteria is None:
+        criteria = os.environ.get("IMAP_SEARCH", "UNSEEN").strip() or "UNSEEN"
     status, data = client.uid("search", None, criteria)
     if status != "OK" or not data:
         return []
@@ -178,6 +186,96 @@ def parse_message(uid: str, message: ParsedEmailMessage, mailbox: str = "INBOX")
         snippet=snippet,
         body=body,
     )
+
+
+def email_timestamp(email_message: EmailMessage) -> float:
+    try:
+        parsed = email.utils.parsedate_to_datetime(email_message.date)
+        return parsed.timestamp()
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+
+
+def normalize_application_key(value: str) -> str:
+    normalized = "".join(
+        char
+        for char in unicodedata.normalize("NFKD", value.lower())
+        if not unicodedata.combining(char)
+    )
+    return re.sub(r"[^a-z0-9]+", "", normalized)
+
+
+def collect_all_messages(max_results: int) -> list[EmailMessage]:
+    client = connect()
+    messages_by_id: dict[str, EmailMessage] = {}
+    account = require_env("GMAIL_ACCOUNT").lower()
+    mailboxes = mailbox_names()
+    all_mail = [name for name in mailboxes if "all mail" in name.lower()]
+    if all_mail:
+        mailboxes = all_mail + [
+            name
+            for name in mailboxes
+            if name not in all_mail and name.upper() != "INBOX"
+        ]
+
+    try:
+        for mailbox in mailboxes:
+            if not select_mailbox(client, mailbox):
+                continue
+
+            for uid in search_uids(client, max_results, criteria="ALL"):
+                parsed = fetch_message(client, uid)
+                if not parsed:
+                    continue
+
+                email_message = parse_message(uid, parsed, mailbox=mailbox)
+                _, sender_address = email.utils.parseaddr(email_message.sender)
+                if sender_address.lower() == account:
+                    continue
+                messages_by_id[email_message.message_id] = email_message
+    finally:
+        client.logout()
+
+    messages = sorted(messages_by_id.values(), key=email_timestamp)
+    return messages[-max_results:]
+
+
+def check_all(max_results: int) -> dict[str, Any]:
+    messages = collect_all_messages(max_results)
+    batch_size = max(1, min(env_int("CHECK_ALL_BATCH_SIZE", 10), 20))
+    classifications: list[dict[str, Any]] = []
+    fallback_count = 0
+
+    for start in range(0, len(messages), batch_size):
+        batch = messages[start : start + batch_size]
+        print(
+            f"Check-all: klassificerar mail {start + 1}-"
+            f"{start + len(batch)} av {len(messages)}.",
+            flush=True,
+        )
+        batch_results = classify_batch_with_gemini(batch)
+
+        for email_message, classification in zip(batch, batch_results):
+            if classification.get("_classification_source") == "local_fallback":
+                fallback_count += 1
+            classifications.append(
+                {
+                    "company_name": classification.get("company_name") or "Okant foretag",
+                    "job_title": classification.get("job_title"),
+                    "application_status": classification.get("application_status") or "unknown",
+                    "category": classification.get("category") or "other",
+                    "subject": email_message.subject,
+                    "date": email_message.date,
+                    "timestamp": email_timestamp(email_message),
+                    "summary": classification.get("summary") or "",
+                }
+            )
+
+    return {
+        "scanned_count": len(messages),
+        "classifications": classifications,
+        "fallback_count": fallback_count,
+    }
 
 
 def auth_command() -> None:

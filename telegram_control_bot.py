@@ -19,6 +19,7 @@ SCHEDULE_STATE_FILE = BASE_DIR / "schedule_state.json"
 HELP_TEXT = """Jobbmail-bot kommandon:
 
 /check - lista avslag och pågående processer, sedan viktiga notiser
+/check_all - analysera upp till 100 lästa och olästa mail
 /preview - visa hur manga olasta mail som hittas
 /reset - glom lokal historik over behandlade mail
 /status - visa om boten, Gmail och AI verkar redo
@@ -102,6 +103,35 @@ def send(chat_id: int, text: str) -> None:
     telegram_bot.send_message_to(str(chat_id), text)
 
 
+def send_long(chat_id: int, text: str, max_chars: int = 3500) -> None:
+    chunk = ""
+    for line in text.splitlines():
+        candidate = f"{chunk}\n{line}" if chunk else line
+        if len(candidate) <= max_chars:
+            chunk = candidate
+            continue
+        if chunk:
+            send(chat_id, chunk)
+        chunk = line
+    if chunk:
+        send(chat_id, chunk)
+
+
+def configure_telegram_commands() -> None:
+    commands = [
+        {"command": "check", "description": "Kontrollera nya olästa mail"},
+        {"command": "check_all", "description": "Analysera upp till 100 mail"},
+        {"command": "preview", "description": "Visa antal olästa mail"},
+        {"command": "status", "description": "Visa botens status"},
+        {"command": "schedule", "description": "Visa automatiska tider"},
+        {"command": "help", "description": "Visa hjälp"},
+    ]
+    telegram_bot.telegram_request(
+        "setMyCommands",
+        {"commands": json.dumps(commands, ensure_ascii=False)},
+    )
+
+
 def command_from_text(text: str) -> str:
     normalized = text.strip().lower()
     normalized = "".join(
@@ -115,6 +145,18 @@ def command_from_text(text: str) -> str:
         return "status"
     if normalized in {"/schedule", "schedule", "schema", "tider"}:
         return "schedule"
+    if normalized in {
+        "/check_all",
+        "/check-all",
+        "/checkall",
+        "/check all",
+        "check all",
+        "/chekc all",
+        "chekc all",
+        "kolla alla mail",
+        "las alla mail",
+    }:
+        return "check_all"
     if normalized in {"/check", "check", "las mail", "las mina mail", "kolla mail", "kolla mina mail"}:
         return "check"
     if "mail" in normalized and (normalized.startswith("l") or normalized.startswith("kolla")):
@@ -194,6 +236,21 @@ def handle_update(update: dict) -> None:
         send_check_summary(chat_id, result, prefix="Klart.")
         return
 
+    if command == "check_all":
+        max_results = env_int("MAX_ALL_EMAILS", 100)
+        send(
+            chat_id,
+            f"Jag analyserar upp till {max_results} lästa och olästa mail med Gemini nu. "
+            "Det kan ta ett par minuter...",
+        )
+        try:
+            result = gmail_imap_watcher.check_all(max_results=max_results)
+        except SystemExit as error:
+            send(chat_id, f"Kunde inte analysera alla mail:\n{error}")
+            return
+        send_long(chat_id, check_all_report(result))
+        return
+
     send(chat_id, "Jag forstod inte. Skriv /help for kommandon.")
 
 
@@ -207,6 +264,7 @@ def status_text() -> str:
         f"Mappar: {', '.join(gmail_imap_watcher.mailbox_names())}",
         f"IMAP_SEARCH: {env_value('IMAP_SEARCH') or 'UNSEEN'}",
         f"MAX_EMAILS: {env_value('MAX_EMAILS') or '10'}",
+        f"MAX_ALL_EMAILS: {env_value('MAX_ALL_EMAILS') or '100'}",
         f"Schema: {', '.join(schedule_times()) or 'av'}",
         f"AI: {ai_provider}",
         f"State-fil: {gmail_imap_watcher.STATE_FILE.name}",
@@ -300,6 +358,148 @@ def application_report(result: dict[str, Any], prefix: str) -> str:
     return "\n".join(lines)
 
 
+def check_all_report(result: dict[str, Any]) -> str:
+    records = sorted(
+        result.get("classifications") or [],
+        key=lambda item: float(item.get("timestamp") or 0),
+    )
+    applications: list[dict[str, Any]] = []
+    ignored_count = 0
+
+    for record in records:
+        status = record.get("application_status")
+        if status == "not_job_related":
+            ignored_count += 1
+            continue
+
+        company = str(record.get("company_name") or "Okant foretag").strip()
+        role = str(record.get("job_title") or "").strip() or None
+        company_key = gmail_imap_watcher.normalize_application_key(company)
+        if company_key in {"", "okantforetag"}:
+            company_key = "okantforetag-" + gmail_imap_watcher.normalize_application_key(
+                str(record.get("subject") or "")
+            )
+        role_key = gmail_imap_watcher.normalize_application_key(role or "")
+        company_apps = [
+            item for item in applications if item["company_key"] == company_key
+        ]
+
+        application = None
+        if role_key:
+            application = next(
+                (item for item in company_apps if item["role_key"] == role_key),
+                None,
+            )
+            if application is None and len(company_apps) == 1 and not company_apps[0]["role_key"]:
+                application = company_apps[0]
+                application["role"] = role
+                application["role_key"] = role_key
+        elif len(company_apps) == 1:
+            application = company_apps[0]
+
+        if application is None:
+            application = {
+                "company": company,
+                "company_key": company_key,
+                "role": role,
+                "role_key": role_key,
+                "status": "unknown",
+                "category": "other",
+                "subject": "",
+                "timestamp": 0.0,
+            }
+            applications.append(application)
+
+        timestamp = float(record.get("timestamp") or 0)
+        if timestamp >= application["timestamp"]:
+            application["company"] = company
+            application["subject"] = record.get("subject") or ""
+            application["timestamp"] = timestamp
+            if role:
+                application["role"] = role
+                application["role_key"] = role_key
+
+        if status in {"active", "rejected"} and timestamp >= application["timestamp"]:
+            application["status"] = status
+            application["category"] = record.get("category") or "other"
+        elif status == "unknown" and application["status"] not in {"active", "rejected"}:
+            application["status"] = "unknown"
+            application["category"] = record.get("category") or "other"
+
+    active = [
+        item
+        for item in applications
+        if item["status"] == "active" and item["category"] != "confirmation"
+    ]
+    no_rejection = [
+        item
+        for item in applications
+        if item["status"] == "active" and item["category"] == "confirmation"
+    ]
+    rejected = [item for item in applications if item["status"] == "rejected"]
+    unknown = [item for item in applications if item["status"] == "unknown"]
+
+    category_labels = {
+        "interview_invitation": "intervju",
+        "next_step": "nästa steg",
+        "assessment": "test eller arbetsprov",
+        "offer": "erbjudande",
+        "confirmation": "ansökan mottagen",
+        "rejection": "avslag",
+        "other": "status oklar",
+    }
+
+    def label(item: dict[str, Any]) -> str:
+        role = f" - {item['role']}" if item.get("role") else ""
+        category = category_labels.get(item.get("category"), "jobbprocess")
+        return f"- {item['company']}{role} ({category})"
+
+    lines = [
+        "CHECK_ALL KLAR",
+        f"Analyserade mail: {result.get('scanned_count', 0)}",
+        f"Identifierade jobbansökningar: {len(applications)}",
+        f"Övriga mail ignorerade: {ignored_count}",
+        "",
+        "AKTIVA / NÄSTA STEG",
+    ]
+    lines.extend(label(item) for item in active)
+    if not active:
+        lines.append("- Inga tydliga aktiva nästa steg hittades.")
+
+    lines.extend(["", "INGET AVSLAG HITTAT"])
+    lines.extend(label(item) for item in no_rejection)
+    if not no_rejection:
+        lines.append("- Inga ytterligare mottagningsbekräftelser hittades.")
+
+    lines.extend(["", "AVSLAG"])
+    lines.extend(label(item) for item in rejected)
+    if not rejected:
+        lines.append("- Inga tydliga avslag hittades.")
+
+    if unknown:
+        lines.extend(["", "OKLART"])
+        lines.extend(label(item) for item in unknown)
+
+    fallback_count = int(result.get("fallback_count") or 0)
+    if fallback_count:
+        lines.extend(
+            [
+                "",
+                f"Reservklassning användes för {fallback_count} mail eftersom Gemini "
+                "tillfälligt inte svarade.",
+            ]
+        )
+
+    lines.extend(
+        [
+            "",
+            "Obs: 'Inget avslag hittat' betyder att mailen inte innehåller ett avslag. "
+            "Det går inte alltid att veta om företaget fortfarande behandlar ansökan.",
+        ]
+    )
+    return "\n".join(lines)
+
+
 def send_check_summary(chat_id: int | str, result: dict[str, Any], prefix: str) -> None:
     if result["new_count"] == 0:
         send(int(chat_id), f"{prefix} Jag hittade inga nya olasta mail.")
@@ -365,6 +565,11 @@ def run() -> None:
         raise SystemExit("Saknar obligatoriska .env-varden: " + ", ".join(missing))
 
     log("Telegram-kontrollbot startad. Skriv /check i Telegram.")
+    try:
+        configure_telegram_commands()
+    except (SystemExit, TimeoutError) as error:
+        log(f"Kunde inte uppdatera Telegram-kommandon: {error}")
+
     if env_bool("SEND_STARTUP_MESSAGE", False):
         try:
             telegram_bot.send_message("Jobbmail-boten ar startad. Skriv /check eller /status.")

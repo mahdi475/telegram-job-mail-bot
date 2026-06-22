@@ -121,6 +121,15 @@ python gmail_imap_watcher.py check-once
 
 Om ett mail verkar viktigt skickas en Telegram-notis.
 
+I Telegram kan du anvanda `/check_all` for att analysera upp till 100 bade lasta och
+olasta mail utan att andra historiken for den vanliga `/check`:
+
+```env
+MAX_ALL_EMAILS=100
+CHECK_ALL_BATCH_SIZE=10
+CHECK_ALL_BODY_CHARS=1600
+```
+
 ## 9. Testa klassificering med text
 
 ```powershell
