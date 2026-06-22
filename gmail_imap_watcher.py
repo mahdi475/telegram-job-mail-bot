@@ -241,6 +241,8 @@ def check_once(
     new_count = 0
     important_messages: list[str] = []
     classifications: list[dict[str, Any]] = []
+    fallback_count = 0
+    deferred_count = 0
 
     try:
         for mailbox in mailbox_names():
@@ -258,6 +260,11 @@ def check_once(
 
                 classification = classify_with_openai(email_message)
                 new_count += 1
+                used_fallback = (
+                    classification.get("_classification_source") == "local_fallback"
+                )
+                if used_fallback:
+                    fallback_count += 1
                 classifications.append(
                     {
                         "company_name": classification.get("company_name") or "Okant foretag",
@@ -279,8 +286,16 @@ def check_once(
                 ):
                     important_messages.append(build_telegram_text(email_message, classification))
 
-                if not dry_run:
+                defer_until_ai_recovers = (
+                    used_fallback
+                    and classification.get("category") == "other"
+                    and classification.get("application_status") == "unknown"
+                )
+                if defer_until_ai_recovers:
+                    deferred_count += 1
+                elif not dry_run:
                     processed.add(email_message.message_id)
+                    save_state(processed)
                 seen_message_ids.add(email_message.message_id)
     finally:
         client.logout()
@@ -306,6 +321,8 @@ def check_once(
         "notified_count": notified_count,
         "classifications": classifications,
         "important_messages": important_messages,
+        "fallback_count": fallback_count,
+        "deferred_count": deferred_count,
     }
 
 

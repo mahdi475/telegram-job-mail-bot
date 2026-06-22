@@ -309,6 +309,22 @@ def send_check_summary(chat_id: int | str, result: dict[str, Any], prefix: str) 
     for important_message in result.get("important_messages") or []:
         send(int(chat_id), important_message)
 
+    fallback_count = int(result.get("fallback_count") or 0)
+    deferred_count = int(result.get("deferred_count") or 0)
+    if fallback_count:
+        lines = [
+            "Gemini var tillfalligt upptagen.",
+            f"Jag anvande reservklassning for {fallback_count} mail.",
+        ]
+        if deferred_count:
+            lines.append(
+                f"{deferred_count} oklara mail sparades och provas med Gemini igen "
+                "vid nasta /check."
+            )
+        else:
+            lines.append("Alla mail kunde anda sorteras.")
+        send(int(chat_id), "\n".join(lines))
+
 
 def run_scheduled_checks() -> None:
     times = schedule_times()

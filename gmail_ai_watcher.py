@@ -6,6 +6,7 @@ import email.utils
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -587,6 +588,13 @@ def extract_gemini_text(response: dict[str, Any]) -> str:
     raise ValueError("Gemini returnerade inget textinnehall.")
 
 
+def local_fallback_classification(email: EmailMessage, reason: str) -> dict[str, Any]:
+    result = normalize_classification(email, classify_with_rules_v2(email))
+    result["_classification_source"] = "local_fallback"
+    result["_ai_warning"] = reason
+    return result
+
+
 def classify_with_gemini(email: EmailMessage) -> dict[str, Any]:
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key or api_key.startswith("valfritt_"):
@@ -611,29 +619,57 @@ def classify_with_gemini(email: EmailMessage) -> dict[str, Any]:
         },
     }
 
-    request = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "x-goog-api-key": api_key,
-        },
-        method="POST",
+    attempts = max(1, env_int("GEMINI_MAX_ATTEMPTS", 3))
+    retry_seconds = max(1, env_int("GEMINI_RETRY_SECONDS", 2))
+    transient_statuses = {408, 429, 500, 502, 503, 504}
+    last_temporary_error = "Gemini svarade inte."
+
+    for attempt in range(1, attempts + 1):
+        request = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "x-goog-api-key": api_key,
+            },
+            method="POST",
+        )
+
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                data = json.loads(response.read().decode("utf-8"))
+            result = normalize_classification(
+                email,
+                parse_json_text(extract_gemini_text(data)),
+            )
+            result["_classification_source"] = "gemini"
+            return result
+        except urllib.error.HTTPError as error:
+            error.read()
+            if error.code not in transient_statuses:
+                raise SystemExit(
+                    f"Gemini API-fel {error.code}. Kontrollera API-nyckeln och modellen."
+                ) from error
+            last_temporary_error = f"Gemini ar tillfalligt upptagen (fel {error.code})."
+        except (urllib.error.URLError, TimeoutError):
+            last_temporary_error = "Gemini kunde tillfalligt inte nas."
+        except (ValueError, json.JSONDecodeError):
+            last_temporary_error = "Gemini gav ett tillfalligt ogiltigt svar."
+
+        if attempt < attempts:
+            delay = retry_seconds * (2 ** (attempt - 1))
+            print(
+                f"{last_temporary_error} Nytt forsok {attempt + 1}/{attempts} "
+                f"om {delay} sekunder.",
+                flush=True,
+            )
+            time.sleep(delay)
+
+    print(
+        f"{last_temporary_error} Anvander lokal reservklassning.",
+        flush=True,
     )
-
-    try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            data = json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as error:
-        body = error.read().decode("utf-8", errors="replace")
-        raise SystemExit(f"Gemini API-fel: {error.code}\n{body}") from error
-    except urllib.error.URLError as error:
-        raise SystemExit(f"Kunde inte na Gemini API: {error}") from error
-
-    try:
-        return normalize_classification(email, parse_json_text(extract_gemini_text(data)))
-    except (ValueError, json.JSONDecodeError) as error:
-        raise SystemExit(f"Kunde inte tolka Gemini-svaret som JSON: {error}") from error
+    return local_fallback_classification(email, last_temporary_error)
 
 
 def classify_with_openai(email: EmailMessage) -> dict[str, Any]:
