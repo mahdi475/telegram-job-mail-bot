@@ -1,4 +1,24 @@
-# Telegram Jobbmail Bot
+# Telegram Job Mail Bot
+
+A Python bot that watches my job-search inbox, uses an LLM to find the emails that matter and sends me a Telegram alert. No more checking 100 emails by hand.
+
+```text
+Gmail (IMAP) -> classify with Gemini, or rules as fallback -> Telegram alert
+```
+
+- Sorts mail into interview invitations, assessments, offers, next steps, rejections and more
+- Runs as a `systemd` service on a small Linux server and checks mail at set times (by default 08:00 and 18:00)
+- Telegram commands such as `/check`, `/check_all`, `/status` and `/schedule` work from anywhere
+- Gemini mode needs only the Python standard library
+- Secrets stay in a local `.env` file that is never committed
+
+**Tech:** Python, Gmail IMAP, Gemini API (OpenAI optional), Telegram Bot API, systemd, Linux
+
+Deployment guide: [README_DEPLOY.md](README_DEPLOY.md). The setup guide below is in Swedish.
+
+---
+
+## Setup (svenska)
 
 En lokal bot som kan läsa jobbmail, klassificera dem och skicka Telegram-notis när något verkar viktigt.
 
@@ -58,7 +78,7 @@ Din `.env` ska innehålla ungefär detta:
 TELEGRAM_BOT_TOKEN=din_telegram_token
 TELEGRAM_CHAT_ID=ditt_chat_id
 
-GMAIL_ACCOUNT=mahdi.mosavi.work@gmail.com
+GMAIL_ACCOUNT=your.address@gmail.com
 GMAIL_APP_PASSWORD=ditt_16_tecken_google_app_password
 IMAP_HOST=imap.gmail.com
 IMAP_MAILBOX=INBOX
@@ -84,7 +104,7 @@ python gmail_imap_watcher.py auth
 Om det fungerar ser du:
 
 ```text
-Gmail IMAP-inloggning fungerar for: mahdi.mosavi.work@gmail.com
+Gmail IMAP-inloggning fungerar for: your.address@gmail.com
 ```
 
 ## 6. Se vilka mail den hittar
@@ -176,7 +196,7 @@ Det här är den gamla OAuth-vägen. Hoppa över den om Google ber om prepayment
 1. Skapa Google Cloud-projekt.
 2. Aktivera Gmail API.
 3. Skapa OAuth consent screen i testläge.
-4. Lägg till test user: `mahdi.mosavi.work@gmail.com`.
+4. Lägg till test user: `your.address@gmail.com`.
 5. Skapa OAuth Client ID med typen `Desktop app`.
 6. Ladda ner JSON-filen.
 7. Döp den till `credentials.json`.
