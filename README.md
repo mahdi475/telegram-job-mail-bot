@@ -6,7 +6,8 @@ A Python bot that watches my job-search inbox, uses an LLM to find the emails th
 Gmail (IMAP) -> classify with Gemini, or rules as fallback -> Telegram alert
 ```
 
-- Sorts mail into interview invitations, assessments, offers, next steps, rejections and more
+- Sorts mail into interview invitations, assessments, offers, next steps, rejections, recruiter outreach, job ads and more
+- Tells job ads ("apply here!") apart from real interview invites: a process category needs proof that I actually applied
 - Runs as a `systemd` service on a small Linux server and checks mail at set times (by default 08:00 and 18:00)
 - Telegram commands such as `/check`, `/check_all`, `/status` and `/schedule` work from anywhere
 - Gemini mode needs only the Python standard library
@@ -15,6 +16,31 @@ Gmail (IMAP) -> classify with Gemini, or rules as fallback -> Telegram alert
 **Tech:** Python, Gmail IMAP, Gemini API (OpenAI optional), Telegram Bot API, systemd, Linux
 
 Deployment guide: [README_DEPLOY.md](README_DEPLOY.md). The setup guide below is in Swedish.
+
+### How classification works
+
+```text
+mail -> clean text (no CSS/JS, no invisible preheader chars) + bulk-header hint
+     -> Gemini with a JSON schema (evidence -> "did I apply?" -> mass mail? -> category)
+        or local rules if Gemini is down
+     -> guardrails in code -> notify / list / count
+```
+
+The model only reports facts. Code decides importance and notifications:
+
+| Category from the model | Did I apply? | Result |
+|---|---|---|
+| interview / next step / assessment / offer | yes | Telegram ping |
+| interview / next step / assessment / offer | unclear | listed as "osäkert", no ping |
+| interview / next step / assessment / offer | no, mass mail | job ad, only counted |
+| interview / next step / assessment / offer | no, personal | recruiter outreach, ping |
+| recruiter outreach | mass mail | job ad, only counted |
+
+Tests (no network, Gemini is mocked):
+
+```bash
+python -m unittest discover -s tests -v
+```
 
 ---
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import socket
 import time
 import unicodedata
 from datetime import datetime
@@ -10,7 +11,7 @@ from typing import Any
 
 import gmail_imap_watcher
 import telegram_bot
-from gmail_ai_watcher import BASE_DIR, env_bool, env_int
+from gmail_ai_watcher import BASE_DIR, CATEGORY_LABELS, env_bool, env_int
 
 
 SCHEDULE_STATE_FILE = BASE_DIR / "schedule_state.json"
@@ -18,7 +19,7 @@ SCHEDULE_STATE_FILE = BASE_DIR / "schedule_state.json"
 
 HELP_TEXT = """Jobbmail-bot kommandon:
 
-/check - lista avslag och pågående processer, sedan viktiga notiser
+/check - lista avslag, pågående processer och osäkra mail, sedan viktiga notiser
 /check_all - analysera upp till 100 lästa och olästa mail
 /preview - visa hur manga olasta mail som hittas
 /reset - glom lokal historik over behandlade mail
@@ -260,6 +261,7 @@ def status_text() -> str:
     lines = [
         "Status",
         "",
+        f"Server: {socket.gethostname()} ({BASE_DIR})",
         f"Gmail: {env_value('GMAIL_ACCOUNT') or 'saknas'}",
         f"Mappar: {', '.join(gmail_imap_watcher.mailbox_names())}",
         f"IMAP_SEARCH: {env_value('IMAP_SEARCH') or 'UNSEEN'}",
@@ -301,6 +303,11 @@ def run_mail_check() -> dict[str, Any]:
 
 def application_report(result: dict[str, Any], prefix: str) -> str:
     classifications = result.get("classifications") or []
+    uncertain = [item for item in classifications if item.get("uncertain")]
+    recruiters = [
+        item for item in classifications if item.get("category") == "recruiter_outreach"
+    ]
+    job_ad_count = sum(1 for item in classifications if item.get("category") == "job_ad")
     rejected = [
         item for item in classifications if item.get("application_status") == "rejected"
     ]
@@ -308,21 +315,18 @@ def application_report(result: dict[str, Any], prefix: str) -> str:
         item for item in classifications if item.get("application_status") == "active"
     ]
     unknown = [
-        item for item in classifications if item.get("application_status") == "unknown"
+        item
+        for item in classifications
+        if item.get("application_status") == "unknown" and not item.get("uncertain")
     ]
     not_job_related_count = sum(
         1
         for item in classifications
         if item.get("application_status") == "not_job_related"
+        and item.get("category") not in {"job_ad", "recruiter_outreach"}
     )
 
-    category_labels = {
-        "interview_invitation": "intervju",
-        "next_step": "nästa steg",
-        "assessment": "test eller arbetsprov",
-        "offer": "erbjudande",
-        "confirmation": "ansökan mottagen",
-    }
+    category_labels = CATEGORY_LABELS
 
     lines = [f"{prefix} ANSÖKNINGSSTATUS", ""]
 
@@ -342,10 +346,24 @@ def application_report(result: dict[str, Any], prefix: str) -> str:
     else:
         lines.append("- Inga tydligt pågående ansökningar hittades bland de nya mailen.")
 
+    if recruiters:
+        lines.extend(["", "REKRYTERARE HÖR AV SIG"])
+        for item in recruiters:
+            lines.append(f"- {item['company_name']}: {item['subject']}")
+
+    if uncertain:
+        lines.extend(["", "OSÄKERT – KOLLA SJÄLV (ingen notis)"])
+        for item in uncertain:
+            category_label = category_labels.get(item.get("category"), "jobbmail")
+            lines.append(f"- {item['company_name']}: {category_label}? - {item['subject']}")
+
     if unknown:
         lines.extend(["", "OKLAR JOBBSTATUS"])
         for item in unknown:
             lines.append(f"- {item['company_name']}: {item['subject']}")
+
+    if job_ad_count:
+        lines.extend(["", f"Jobbannonser och jobbtips (ingen notis): {job_ad_count}"])
 
     if not_job_related_count:
         lines.extend(
@@ -364,10 +382,18 @@ def check_all_report(result: dict[str, Any]) -> str:
         key=lambda item: float(item.get("timestamp") or 0),
     )
     applications: list[dict[str, Any]] = []
+    recruiters: list[dict[str, Any]] = []
     ignored_count = 0
+    job_ad_count = 0
 
     for record in records:
         status = record.get("application_status")
+        if record.get("category") == "job_ad":
+            job_ad_count += 1
+            continue
+        if record.get("category") == "recruiter_outreach":
+            recruiters.append(record)
+            continue
         if status == "not_job_related":
             ignored_count += 1
             continue
@@ -425,6 +451,7 @@ def check_all_report(result: dict[str, Any]) -> str:
         elif status == "unknown" and application["status"] not in {"active", "rejected"}:
             application["status"] = "unknown"
             application["category"] = record.get("category") or "other"
+            application["uncertain"] = bool(record.get("uncertain"))
 
     active = [
         item
@@ -439,25 +466,20 @@ def check_all_report(result: dict[str, Any]) -> str:
     rejected = [item for item in applications if item["status"] == "rejected"]
     unknown = [item for item in applications if item["status"] == "unknown"]
 
-    category_labels = {
-        "interview_invitation": "intervju",
-        "next_step": "nästa steg",
-        "assessment": "test eller arbetsprov",
-        "offer": "erbjudande",
-        "confirmation": "ansökan mottagen",
-        "rejection": "avslag",
-        "other": "status oklar",
-    }
+    category_labels = {**CATEGORY_LABELS, "other": "status oklar"}
 
     def label(item: dict[str, Any]) -> str:
         role = f" - {item['role']}" if item.get("role") else ""
         category = category_labels.get(item.get("category"), "jobbprocess")
+        if item.get("uncertain"):
+            category = f"osäkert: {category}?"
         return f"- {item['company']}{role} ({category})"
 
     lines = [
         "CHECK_ALL KLAR",
         f"Analyserade mail: {result.get('scanned_count', 0)}",
         f"Identifierade jobbansökningar: {len(applications)}",
+        f"Jobbannonser och jobbtips: {job_ad_count}",
         f"Övriga mail ignorerade: {ignored_count}",
         "",
         "AKTIVA / NÄSTA STEG",
@@ -479,6 +501,12 @@ def check_all_report(result: dict[str, Any]) -> str:
     if unknown:
         lines.extend(["", "OKLART"])
         lines.extend(label(item) for item in unknown)
+
+    if recruiters:
+        lines.extend(["", "REKRYTERARE HÖR AV SIG"])
+        for record in recruiters:
+            role = f" - {record['job_title']}" if record.get("job_title") else ""
+            lines.append(f"- {record.get('company_name') or 'Okant foretag'}{role}")
 
     fallback_count = int(result.get("fallback_count") or 0)
     if fallback_count:

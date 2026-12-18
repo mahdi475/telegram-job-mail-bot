@@ -21,6 +21,8 @@ from gmail_ai_watcher import (
     classify_batch_with_gemini,
     classify_with_openai,
     env_int,
+    looks_like_bulk,
+    normalize_text,
     should_notify,
     strip_html,
 )
@@ -174,8 +176,8 @@ def parse_message(uid: str, message: ParsedEmailMessage, mailbox: str = "INBOX")
     subject = decode_header_value(message.get("Subject"), "(utan amne)")
     sender = decode_header_value(message.get("From"), "")
     date = decode_header_value(message.get("Date"), "")
-    body = extract_body(message)
-    snippet = body[:240].replace("\n", " ")
+    body = normalize_text(extract_body(message))
+    snippet = body[:240]
 
     return EmailMessage(
         message_id=f"imap:{message_id}",
@@ -185,6 +187,10 @@ def parse_message(uid: str, message: ParsedEmailMessage, mailbox: str = "INBOX")
         date=date,
         snippet=snippet,
         body=body,
+        is_bulk=looks_like_bulk(
+            message.get("List-Unsubscribe"), message.get("List-Id"), message.get("Precedence")
+        ),
+        mailbox=mailbox,
     )
 
 
@@ -264,6 +270,7 @@ def check_all(max_results: int) -> dict[str, Any]:
                     "job_title": classification.get("job_title"),
                     "application_status": classification.get("application_status") or "unknown",
                     "category": classification.get("category") or "other",
+                    "uncertain": bool(classification.get("uncertain")),
                     "subject": email_message.subject,
                     "date": email_message.date,
                     "timestamp": email_timestamp(email_message),
@@ -368,14 +375,18 @@ def check_once(
                         "company_name": classification.get("company_name") or "Okant foretag",
                         "application_status": classification.get("application_status") or "unknown",
                         "category": classification.get("category") or "other",
+                        "uncertain": bool(classification.get("uncertain")),
                         "subject": email_message.subject,
                         "summary": classification.get("summary") or "",
                     }
                 )
 
+                guardrail = classification.get("_guardrail")
                 print(
                     f"{mailbox}: {email_message.subject} -> {classification.get('category')} "
-                    f"({classification.get('importance')})"
+                    f"({classification.get('importance')}"
+                    f"{', osaker' if classification.get('uncertain') else ''})"
+                    f"{f' [guardrail: {guardrail}]' if guardrail else ''}"
                 )
 
                 if (
@@ -384,10 +395,13 @@ def check_once(
                 ):
                     important_messages.append(build_telegram_text(email_message, classification))
 
-                defer_until_ai_recovers = (
-                    used_fallback
-                    and classification.get("category") == "other"
-                    and classification.get("application_status") == "unknown"
+                # Om Gemini var nere och reglerna inte ar sakra: prova med AI igen nasta gang.
+                defer_until_ai_recovers = used_fallback and (
+                    bool(classification.get("uncertain"))
+                    or (
+                        classification.get("category") == "other"
+                        and classification.get("application_status") == "unknown"
+                    )
                 )
                 if defer_until_ai_recovers:
                     deferred_count += 1
