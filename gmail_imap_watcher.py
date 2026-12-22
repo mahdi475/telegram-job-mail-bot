@@ -5,8 +5,6 @@ import email.utils
 import imaplib
 import json
 import os
-import re
-import unicodedata
 from email import policy
 from email.header import decode_header, make_header
 from email.message import EmailMessage as ParsedEmailMessage
@@ -14,6 +12,7 @@ from email.parser import BytesParser
 from pathlib import Path
 from typing import Any, Iterable
 
+import job_history
 import telegram_bot
 from gmail_ai_watcher import (
     EmailMessage,
@@ -26,6 +25,7 @@ from gmail_ai_watcher import (
     should_notify,
     strip_html,
 )
+from job_history import normalize_application_key
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -202,13 +202,12 @@ def email_timestamp(email_message: EmailMessage) -> float:
         return 0.0
 
 
-def normalize_application_key(value: str) -> str:
-    normalized = "".join(
-        char
-        for char in unicodedata.normalize("NFKD", value.lower())
-        if not unicodedata.combining(char)
-    )
-    return re.sub(r"[^a-z0-9]+", "", normalized)
+def save_history(email_message: EmailMessage, classification: dict[str, Any]) -> None:
+    """Historiken ar en bonus: inget fel har far stoppa notiserna."""
+    try:
+        job_history.save_classification(email_message, classification)
+    except Exception as error:
+        print(f"Varning: kunde inte spara i jobbhistoriken: {error}", flush=True)
 
 
 def collect_all_messages(max_results: int) -> list[EmailMessage]:
@@ -264,6 +263,7 @@ def check_all(max_results: int) -> dict[str, Any]:
         for email_message, classification in zip(batch, batch_results):
             if classification.get("_classification_source") == "local_fallback":
                 fallback_count += 1
+            save_history(email_message, classification)
             classifications.append(
                 {
                     "company_name": classification.get("company_name") or "Okant foretag",
@@ -408,6 +408,7 @@ def check_once(
                 elif not dry_run:
                     processed.add(email_message.message_id)
                     save_state(processed)
+                    save_history(email_message, classification)
                 seen_message_ids.add(email_message.message_id)
     finally:
         client.logout()
@@ -440,6 +441,14 @@ def check_once(
 
 def check_once_command(max_results: int, dry_run: bool) -> None:
     check_once(max_results=max_results, dry_run=dry_run)
+
+
+def backfill_command(max_results: int) -> None:
+    result = check_all(max_results=max_results)
+    print(
+        f"Klart. Klassade mail: {result['scanned_count']}, "
+        f"varav {result['fallback_count']} med lokala regler. Inget skickades till Telegram."
+    )
 
 
 def reset_state_command() -> None:
@@ -480,6 +489,11 @@ def main() -> None:
     check.add_argument("--max", type=int, default=env_int("MAX_EMAILS", 10))
     check.add_argument("--dry-run", action="store_true", help="Visa Telegram-text utan att skicka.")
 
+    backfill = subparsers.add_parser(
+        "backfill", help="Fyll jobbhistoriken med gamla mail. Skickar inget till Telegram."
+    )
+    backfill.add_argument("--max", type=int, default=env_int("MAX_ALL_EMAILS", 100))
+
     subparsers.add_parser("reset-state", help="Nollstall lokal historik over behandlade mail.")
 
     demo = subparsers.add_parser("classify-text", help="Testa klassificering pa inklistrad text.")
@@ -493,6 +507,8 @@ def main() -> None:
         preview_command(max_results=args.max)
     elif args.command == "check-once":
         check_once_command(max_results=args.max, dry_run=args.dry_run)
+    elif args.command == "backfill":
+        backfill_command(max_results=args.max)
     elif args.command == "reset-state":
         reset_state_command()
     elif args.command == "classify-text":
