@@ -1,268 +1,139 @@
 # Telegram Job Mail Bot
 
-A Python bot that watches my job-search inbox, uses an LLM to find the emails that matter and sends me a Telegram alert. No more checking 100 emails by hand.
+When you apply for a lot of jobs, your inbox gets messy fast. Confirmations, newsletters and job ads pile up, and somewhere in the middle is the one mail asking if you're free for an interview.
+
+I built this bot so I don't have to dig for that mail. It reads my Gmail, works out what each message is about, and pings me on Telegram when a company wants something from me.
 
 ```text
-Gmail (IMAP) -> classify with Gemini, or rules as fallback -> Telegram alert
+Gmail (IMAP) -> Gemini, or keyword rules if Gemini is down -> Telegram
 ```
 
-- Sorts mail into interview invitations, assessments, offers, next steps, rejections, recruiter outreach, job ads and more
-- Tells job ads ("apply here!") apart from real interview invites: a process category needs proof that I actually applied
-- Runs as a `systemd` service on a small Linux server and checks mail at set times (by default 08:00 and 18:00)
-- Telegram commands such as `/check`, `/check_all`, `/status` and `/schedule` work from anywhere
-- Gemini mode needs only the Python standard library
-- Secrets stay in a local `.env` file that is never committed
+It runs on a small Linux server and checks the inbox at 08:00 and 18:00. I can also send it `/check` from my phone whenever I'm curious.
 
-**Tech:** Python, Gmail IMAP, Gemini API (OpenAI optional), Telegram Bot API, systemd, Linux
+Built with Python, Gmail IMAP, the Gemini API, the Telegram Bot API, SQLite, systemd and MCP. The bot itself only needs the Python standard library.
 
-Deployment guide: [README_DEPLOY.md](README_DEPLOY.md). The setup guide below is in Swedish.
+## Job ads that look like interviews
 
-### How classification works
+The first version kept falling for job ads. "Apply now, we're booking interviews this week!" uses the same words as a real invitation, so it sent me alerts about jobs I had never applied for.
 
-```text
-mail -> clean text (no CSS/JS, no invisible preheader chars) + bulk-header hint
-     -> Gemini with a JSON schema (evidence -> "did I apply?" -> mass mail? -> category)
-        or local rules if Gemini is down
-     -> guardrails in code -> notify / list / count
-```
+Now the AI doesn't get to decide what is important. It answers a few questions about each mail: which sentence shows what this is about, have I already applied, was it sent to lots of people, and which category fits? Regular Python code makes the decision from there.
 
-The model only reports facts. Code decides importance and notifications:
-
-| Category from the model | Did I apply? | Result |
+| The AI says | Have I applied? | What happens |
 |---|---|---|
-| interview / next step / assessment / offer | yes | Telegram ping |
-| interview / next step / assessment / offer | unclear | listed as "osäkert", no ping |
-| interview / next step / assessment / offer | no, mass mail | job ad, only counted |
-| interview / next step / assessment / offer | no, personal | recruiter outreach, ping |
-| recruiter outreach | mass mail | job ad, only counted |
+| interview, next step, test or offer | yes | alert on Telegram |
+| interview, next step, test or offer | unclear | listed as uncertain, no alert |
+| interview, next step, test or offer | no, and it's a mass mailing | counted as a job ad |
+| interview, next step, test or offer | no, but it's personal | a recruiter, alert on Telegram |
 
-Tests (no network, Gemini is mocked):
+If Gemini is down, a set of keyword rules takes over. When those rules aren't sure, the bot leaves the mail and tries again on the next check.
+
+## Telegram commands
+
+| Command | What it does |
+|---|---|
+| `/check` | Looks at new unread mail |
+| `/check_all` | Goes through up to 100 mails, read and unread, and sums up every application |
+| `/preview` | Shows how many unread mails are waiting |
+| `/status` | Shows if Gmail and the AI are set up |
+| `/schedule` | Shows the automatic check times |
+| `/reset` | Forgets which mails have been handled |
+
+The bot answers in Swedish.
+
+## Running it yourself
+
+You need Python 3, a Gmail account and a Telegram account.
 
 ```bash
-python -m unittest discover -s tests -v
+git clone https://github.com/mahdi475/telegram-job-mail-bot.git
+cd telegram-job-mail-bot
+cp .env.example .env
 ```
 
----
+All settings and passwords go in `.env`, which git ignores.
 
-## Setup (svenska)
+**Telegram.** Create a bot with [@BotFather](https://t.me/BotFather) and put the token in `TELEGRAM_BOT_TOKEN`. Send your new bot a message, then run this to find your `TELEGRAM_CHAT_ID`:
 
-En lokal bot som kan läsa jobbmail, klassificera dem och skicka Telegram-notis när något verkar viktigt.
-
-Rekommenderad väg just nu:
-
-```text
-Gmail IMAP -> klassificering -> Telegram
-```
-
-Den vägen kräver inte Google Cloud och ska inte be dig betala Google.
-
-## 1. Telegram är redan klart
-
-Du har redan testat:
-
-```powershell
+```bash
+python telegram_bot.py get-chat-id
 python telegram_bot.py send-test
 ```
 
-Om du får ett Telegram-meddelande fungerar Telegram-delen.
+**Gmail.** Turn on 2-Step Verification in your Google account and create an [app password](https://myaccount.google.com/apppasswords). Put it in `GMAIL_APP_PASSWORD`, and your address in `GMAIL_ACCOUNT`. Your normal Gmail password won't work here.
 
-## 2. Lägg aldrig hemligheter i GitHub
+**Gemini.** Create an API key in [Google AI Studio](https://aistudio.google.com/) and put it in `GEMINI_API_KEY`. OpenAI also works, through `OPENAI_API_KEY`, after `pip install -r requirements.txt`. The Telegram bot needs one of the two to start. The `gmail_imap_watcher.py` commands below also run without a key and then use the simpler keyword rules.
 
-Filen `.env` är ignorerad av git och ska bara finnas lokalt på din dator.
+Then try it in small steps:
 
-Fyll i `.env` genom att köra:
-
-```powershell
-notepad .env
+```bash
+python gmail_imap_watcher.py auth                  # can it log in?
+python gmail_imap_watcher.py preview               # which mails does it see?
+python gmail_imap_watcher.py check-once --dry-run  # what would it send?
+python telegram_control_bot.py                     # start the bot
 ```
 
-## 3. Gratis Gmail-väg: IMAP + App Password
+To keep it running on a server, see [README_DEPLOY.md](README_DEPLOY.md).
 
-Om Google Cloud visar en ruta om betalning, prepayment eller billing, lämna den sidan.
+A few settings in `.env` that are nice to know about:
 
-Gör istället detta:
+| Setting | Meaning |
+|---|---|
+| `SCHEDULE_TIMES` | When to check the inbox, for example `08:00,18:00` |
+| `IMAP_MAILBOXES` | Which folders to read, including spam if you want |
+| `MAX_EMAILS` | How many mails to read per folder in each check |
+| `NOTIFY_RECRUITERS` | Alert when a recruiter writes to you personally |
 
-1. Gå till ditt Google-konto.
-2. Öppna Security / Säkerhet.
-3. Slå på 2-Step Verification om den inte redan är på.
-4. Öppna Google App Passwords:
+There is also an older version that uses the Gmail API and OAuth instead of an app password, in `gmail_ai_watcher.py`. It needs a Google Cloud project, a `credentials.json` file and `requirements.txt`.
 
-```text
-https://myaccount.google.com/apppasswords
+## Asking an AI assistant about your job mail
+
+The bot saves how it sorted each mail in a small SQLite database, `job_history.db`. `mcp_server.py` lets an AI assistant such as Claude Code read that database through [MCP](https://modelcontextprotocol.io), a standard way to give assistants access to tools. You can then ask things like:
+
+- Did I miss anything important this week?
+- Have I heard back from Fjordbyte?
+- Why was that mail marked as a job ad?
+
+The server can only read. It can't send, delete or change mail, and it never contacts Gmail or Gemini.
+
+Install it (Python 3.11 or newer):
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r requirements-mcp.txt
 ```
 
-5. Skapa ett app password, till exempel med namnet `Jobbmail Bot`.
-6. Kopiera lösenordet med 16 tecken.
+**Try the demo.** This creates 12 made-up mails from made-up companies, so no real inbox is needed. Replace `/full/path` with the path to this folder.
 
-Viktigt: använd inte ditt vanliga Gmail-lösenord i boten.
-
-## 4. Fyll i `.env`
-
-Din `.env` ska innehålla ungefär detta:
-
-```env
-TELEGRAM_BOT_TOKEN=din_telegram_token
-TELEGRAM_CHAT_ID=ditt_chat_id
-
-GMAIL_ACCOUNT=your.address@gmail.com
-GMAIL_APP_PASSWORD=ditt_16_tecken_google_app_password
-IMAP_HOST=imap.gmail.com
-IMAP_MAILBOX=INBOX
-IMAP_SEARCH=UNSEEN
-MAX_EMAILS=10
-
-GEMINI_API_KEY=
-GEMINI_MODEL=gemini-2.5-flash-lite
-OPENAI_API_KEY=
-OPENAI_MODEL=gpt-5.4-nano
-MAX_BODY_CHARS=5000
-NOTIFY_REJECTIONS=true
+```bash
+.venv/bin/python demo_history.py
+claude mcp add --env JOB_HISTORY_DB=demo_history.db --transport stdio job-mail-demo -- /full/path/.venv/bin/python /full/path/mcp_server.py
 ```
 
-Om `OPENAI_API_KEY` är tom använder boten regelbaserad klassificering. Det räcker för första versionen.
+**Use your own mail.** Fill the database with your latest 100 mails, then add the server. Nothing is sent to Telegram.
 
-## 5. Testa Gmail-inloggning
-
-```powershell
-python gmail_imap_watcher.py auth
+```bash
+python gmail_imap_watcher.py backfill --max 100
+claude mcp add --transport stdio job-mail -- /full/path/.venv/bin/python /full/path/mcp_server.py
 ```
 
-Om det fungerar ser du:
+The database is created on the machine where the bot runs. If the bot lives on a server, run `backfill` on your own computer as well. To keep the file somewhere else, set `JOB_HISTORY_DB`. The MCP server doesn't read `.env`, so pass it with `--env` like in the demo.
 
-```text
-Gmail IMAP-inloggning fungerar for: your.address@gmail.com
+## What happens to your mail
+
+- With a Gemini or OpenAI key, the sender, subject and text of each mail are sent to that service to be sorted.
+- The database holds the sender, subject, category, a short summary and a short quote. The full text is never saved.
+- An assistant connected through MCP sees what is in the database.
+- `.env` and all database files are ignored by git.
+
+## Tests
+
+```bash
+python -m unittest discover -s tests
 ```
 
-## 6. Se vilka mail den hittar
+They need no network and no accounts. The MCP tests are skipped if the MCP package isn't installed.
 
-```powershell
-python gmail_imap_watcher.py preview
-```
+## Known limits
 
-Standard är att bara läsa olästa mail:
-
-```env
-IMAP_SEARCH=UNSEEN
-```
-
-## 7. Testa utan att skicka Telegram
-
-```powershell
-python gmail_imap_watcher.py check-once --dry-run
-```
-
-Om du tidigare testade med en gammal version och vill lata boten kolla samma mail igen:
-
-```powershell
-python gmail_imap_watcher.py reset-state
-```
-
-Det visar vad den skulle skicka till Telegram, men skickar inget och sparar ingen historik.
-
-## 8. Kör på riktigt
-
-```powershell
-python gmail_imap_watcher.py check-once
-```
-
-Om ett mail verkar viktigt skickas en Telegram-notis.
-
-I Telegram kan du anvanda `/check_all` for att analysera upp till 100 bade lasta och
-olasta mail utan att andra historiken for den vanliga `/check`:
-
-```env
-MAX_ALL_EMAILS=100
-CHECK_ALL_BATCH_SIZE=10
-CHECK_ALL_BODY_CHARS=1600
-```
-
-## 9. Testa klassificering med text
-
-```powershell
-python gmail_imap_watcher.py classify-text "Tack för din ansökan, vi återkommer."
-python gmail_imap_watcher.py classify-text "Vi vill gärna boka en intervju med dig nästa vecka."
-```
-
-## 10. Aktivera riktig AI-klassificering
-
-For 200+ jobb ar lokal regelklassning okej som backup, men du vill helst ha en riktig liten AI-hjarna.
-
-1. Skapa en Gemini API-nyckel i Google AI Studio.
-2. Oppna `.env`:
-
-```powershell
-notepad .env
-```
-
-3. Fyll i:
-
-```env
-GEMINI_API_KEY=din_gemini_api_key
-GEMINI_MODEL=gemini-2.5-flash-lite
-MAX_BODY_CHARS=5000
-```
-
-Nar `GEMINI_API_KEY` finns skickas amne, avsandare och mailtext till Gemini for klassificering.
-Om du hellre vill anvanda OpenAI senare kan du fylla i `OPENAI_API_KEY`; Gemini anvands forst om bada finns.
-
-## 11. Installera extra Python-bibliotek
-
-För IMAP-vägen behövs inga extra bibliotek om du kör utan OpenAI API.
-
-Om du vill använda OpenAI API eller den gamla Google Cloud-vägen:
-
-```powershell
-python -m pip install -r requirements.txt
-```
-
-## 12. Alternativ: Gmail API via Google Cloud
-
-Det här är den gamla OAuth-vägen. Hoppa över den om Google ber om prepayment.
-
-1. Skapa Google Cloud-projekt.
-2. Aktivera Gmail API.
-3. Skapa OAuth consent screen i testläge.
-4. Lägg till test user: `your.address@gmail.com`.
-5. Skapa OAuth Client ID med typen `Desktop app`.
-6. Ladda ner JSON-filen.
-7. Döp den till `credentials.json`.
-8. Lägg den i samma mapp som `gmail_ai_watcher.py`.
-
-Kör sedan:
-
-```powershell
-python gmail_ai_watcher.py auth
-python gmail_ai_watcher.py preview
-python gmail_ai_watcher.py check-once --dry-run
-```
-
-## Telegram-kontrollbot
-
-Starta kontrollboten i ett PowerShell-fonster:
-
-```powershell
-python telegram_control_bot.py
-```
-
-Lat fonstret vara oppet. Skriv sedan i Telegram:
-
-```text
-/check
-```
-
-Du kan ocksa skriva:
-
-```text
-las mail
-kolla mail
-/preview
-/reset
-/schedule
-/help
-```
-
-`/check` laser nya olasta mail och skickar viktiga notiser.
-
-## Server
-
-For always-on serverdeploy, se `README_DEPLOY.md`.
+- If you apply for two roles at the same company, a search shows one latest status for both. The mails are still listed one by one.
+- The keyword rules only know Swedish and English.
