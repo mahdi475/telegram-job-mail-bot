@@ -1,0 +1,2 @@
+# Only for mcp_server.py. Needs Python 3.11 or newer. The bot runs without it.
+mcp>=2.4,<3
