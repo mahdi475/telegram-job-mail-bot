@@ -91,7 +91,7 @@ The bot saves how it sorted each mail in a small SQLite database, `job_history.d
 
 - Did I miss anything important this week?
 - Have I heard back from Fjordbyte?
-- Why was that mail marked as a job ad?
+- Why was that mail marked as a recruiter?
 
 The server can only read. It can't send, delete or change mail, and it never contacts Gmail or Gemini.
 
